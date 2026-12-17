@@ -4,6 +4,8 @@ from typing import Optional
 import torch
 import torch.nn.functional as F
 
+IGNORE_INDEX = -100
+
 
 class CaptionLoss(torch.nn.Module):
     """
@@ -12,6 +14,9 @@ class CaptionLoss(torch.nn.Module):
     The loss consumes unshifted tokenized captions and supports two decoder output conventions:
     - logits length equals text length: the final logit is ignored.
     - logits length equals text length - 1: logits are used as-is.
+
+    An optional z-loss (mean squared logsumexp of the logits over the targets) is returned as a separate
+    caption_z_loss term, weighted independently of the caption loss weight.
     """
 
     def __init__(
@@ -20,11 +25,13 @@ class CaptionLoss(torch.nn.Module):
         pad_token_id: int = 0,
         ignore_token_ids: Optional[Sequence[int]] = None,
         label_smoothing: float = 0.0,
+        z_loss_weight: float = 0.0,
     ) -> None:
         super().__init__()
         self.caption_loss_weight = caption_loss_weight
         self.ignore_token_ids = tuple(ignore_token_ids) if ignore_token_ids is not None else (pad_token_id,)
         self.label_smoothing = label_smoothing
+        self.z_loss_weight = z_loss_weight
 
     def _align_logits_and_targets(self, logits: torch.Tensor, texts: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         if logits.size(1) == texts.size(1):
@@ -46,18 +53,12 @@ class CaptionLoss(torch.nn.Module):
     def forward(
         self, logits: torch.Tensor, texts: torch.Tensor, target_mask: Optional[torch.Tensor] = None
     ) -> dict[str, torch.Tensor]:
-        if self.caption_loss_weight == 0.0:
+        if self.caption_loss_weight == 0.0 and self.z_loss_weight == 0.0:
             return {"caption_loss": logits.new_zeros(())}
 
         logits, targets = self._align_logits_and_targets(logits, texts)
-        token_loss = F.cross_entropy(
-            logits.permute(0, 2, 1),
-            targets,
-            reduction="none",
-            label_smoothing=self.label_smoothing,
-        )
 
-        loss_mask = torch.ones_like(targets, dtype=torch.bool)
+        loss_mask = targets != IGNORE_INDEX
         for token_id in self.ignore_token_ids:
             loss_mask = loss_mask & (targets != token_id)
 
@@ -65,8 +66,22 @@ class CaptionLoss(torch.nn.Module):
             target_mask = self._align_target_mask(target_mask, texts)
             loss_mask = loss_mask & target_mask.to(dtype=torch.bool)
 
-        loss_mask_float = loss_mask.to(dtype=token_loss.dtype)
-        caption_loss = (token_loss * loss_mask_float).sum() / loss_mask_float.sum().clamp_min(1)
-        caption_loss = caption_loss * self.caption_loss_weight
+        token_loss = F.cross_entropy(
+            logits.permute(0, 2, 1),
+            targets.masked_fill(~loss_mask, IGNORE_INDEX),
+            ignore_index=IGNORE_INDEX,
+            reduction="none",
+            label_smoothing=self.label_smoothing,
+        )
 
-        return {"caption_loss": caption_loss}
+        loss_mask_float = loss_mask.float()
+        caption_loss = (token_loss.float() * loss_mask_float).sum() / loss_mask_float.sum().clamp_min(1)
+        caption_loss = caption_loss * self.caption_loss_weight
+        losses = {"caption_loss": caption_loss}
+
+        if self.z_loss_weight > 0.0:
+            log_z = torch.logsumexp(logits.float(), dim=-1)
+            z_loss = torch.where(loss_mask, log_z.square(), 0.0).sum() / loss_mask.sum().clamp_min(1)
+            losses["caption_z_loss"] = z_loss * self.z_loss_weight
+
+        return losses

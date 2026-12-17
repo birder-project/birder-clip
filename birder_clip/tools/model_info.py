@@ -103,10 +103,22 @@ def main(args: argparse.Namespace) -> None:
         raise cli.ValidationError("--image-encoder is required for this network")
     if (
         issubclass(net_type, ZeroShotMixin) is True
+        and net_type.has_text_encoder is True
         and args.text_encoder is None
         and registered_config.get("text", {}).get("network") is None
     ):
         raise cli.ValidationError("--text-encoder is required for this network")
+    if (
+        issubclass(net_type, ZeroShotMixin) is True
+        and args.embed_dim is None
+        and registered_config.get("embed_dim") is None
+    ):
+        raise cli.ValidationError("--embed-dim is required for this network")
+    if net_type.has_text_encoder is False:
+        if args.text_encoder is not None:
+            raise cli.ValidationError("--text-encoder cannot be used with this network, it has no text encoder")
+        if args.text_encoder_config is not None:
+            raise cli.ValidationError("--text-encoder-config cannot be used with this network, it has no text encoder")
 
     reserved_model_config_keys = lib.get_reserved_model_config_keys(args.model_config)
     if len(reserved_model_config_keys) > 0:

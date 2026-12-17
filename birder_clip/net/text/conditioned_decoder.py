@@ -290,6 +290,11 @@ class Decoder(nn.Module):
         preserve_rng_state: bool = True,
         use_reentrant: bool = False,
     ) -> None:
+        if enable is True and use_reentrant is True:
+            # Reentrant checkpointing would backpropagate through the shared image tokens
+            # multiple times since memory is not a checkpoint input
+            raise ValueError(f"{self.__class__.__name__} does not support reentrant gradient checkpointing")
+
         if enable is True:
             logger.debug(
                 f"Enabling gradient checkpointing: segments={segments}, "

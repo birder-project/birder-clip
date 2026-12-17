@@ -96,6 +96,10 @@ class HFTextEncoder(TextEncoderBaseNet):
         logger.warning("Context length adjustment is not supported for HF text encoders")
         super().adjust_context_length(new_context_length)
 
+    def freeze_head(self) -> None:
+        for param in self.text_projection.parameters():
+            param.requires_grad_(False)
+
     def _attention_mask(self, text: torch.Tensor) -> Optional[torch.Tensor]:
         if self.pad_token_id is None:
             return None
@@ -108,13 +112,22 @@ class HFTextEncoder(TextEncoderBaseNet):
 
     def forward_head(self, features: torch.Tensor, text: torch.Tensor) -> torch.Tensor:
         if self.pool_type == "first":
-            pooled = features[:, 0]
+            attention_mask = self._attention_mask(text)
+            if attention_mask is None:
+                pooled = features[:, 0]
+            else:
+                # Position of the first valid token, with either right or left padding
+                indices = attention_mask.int().argmax(dim=1)
+                pooled = features[torch.arange(features.size(0), device=features.device), indices]
 
         elif self.pool_type == "last":
-            if self.pad_token_id is None:
+            attention_mask = self._attention_mask(text)
+            if attention_mask is None:
                 pooled = features[:, -1]
             else:
-                indices = text.ne(self.pad_token_id).sum(dim=-1).sub(1).clamp_min(0)
+                # Position of the last valid token, with either right or left padding
+                positions = torch.arange(features.size(1), device=features.device)
+                indices = torch.where(attention_mask, positions, 0).amax(dim=1)
                 pooled = features[torch.arange(features.size(0), device=features.device), indices]
 
         elif self.pool_type == "mean":

@@ -1,4 +1,4 @@
-birder>=0.8.3
+birder>=0.9.1
 
 ftfy>=6.3.1
 matplotlib>=3.9.0

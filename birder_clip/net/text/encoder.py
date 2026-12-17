@@ -409,6 +409,17 @@ class TransformerEncoder(TextEncoderBaseNet):
         self.causal_mask = is_causal
         self.encoder.set_causal_attention(is_causal)
 
+    def freeze_head(self) -> None:
+        for param in self.embedding_norm.parameters():
+            param.requires_grad_(False)
+
+        for param in self.text_projection.parameters():
+            param.requires_grad_(False)
+
+        # The appended class token is visible to the other tokens unless attention is causal
+        if self.class_token is not None and self.causal_mask is True:
+            self.class_token.requires_grad_(False)
+
     def _pad_attention_mask(self, token_ids: torch.Tensor) -> Optional[torch.Tensor]:
         if self.pad_token_id is None or (self.causal_mask is True and self.class_token is None):
             return None

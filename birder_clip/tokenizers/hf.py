@@ -1,12 +1,16 @@
 import logging
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 from typing import Optional
 
 import torch
 from transformers import AutoTokenizer
+from transformers import SentencePieceBackend
+from transformers import TokenizersBackend
 
 from birder_clip.conf import settings
+from birder_clip.tokenizers.base import caption_token_ids
 from birder_clip.tokenizers.base import get_clean_fn
 from birder_clip.tokenizers.registry import exists as tokenizer_exists
 from birder_clip.tokenizers.registry import get_tokenizer_info
@@ -36,6 +40,17 @@ def download_hf_tokenizer(source: str) -> None:
     tokenizer.save_pretrained(path)
 
 
+def load_hf_tokenizer(source: str, **kwargs: Any) -> TokenizersBackend | SentencePieceBackend:
+    path = hf_tokenizer_path(source)
+    if path.exists() is False:
+        raise RuntimeError(
+            f"Tokenizer not found at {path}, download it using "
+            f"'python -m birder_clip.tools download-tokenizer --tokenizer hf:{source}'"
+        )
+
+    return AutoTokenizer.from_pretrained(str(path), local_files_only=True, **kwargs)  # nosec B615
+
+
 def get_hf_tokenizer_source(name: str) -> Optional[str]:
     if tokenizer_exists(name) is False:
         return None
@@ -60,13 +75,17 @@ class HFTokenizer:
     ) -> None:
         self.context_length = context_length
         self.clean_fn = get_clean_fn(clean)
-        self.tokenizer = AutoTokenizer.from_pretrained(  # nosec B615
-            str(hf_tokenizer_path(source)),
-            local_files_only=True,
-            **kwargs,
-        )
+        self.tokenizer = load_hf_tokenizer(source, **kwargs)
         self.num_special_tokens = self.tokenizer.num_special_tokens_to_add(pair=False)
         self.pad_token_id = self.tokenizer.pad_token_id
+
+    @property
+    def bos_token_id(self) -> Optional[int]:
+        return self.tokenizer.bos_token_id  # type: ignore[no-any-return]
+
+    @property
+    def eos_token_id(self) -> Optional[int]:
+        return self.tokenizer.eos_token_id  # type: ignore[no-any-return]
 
     def encode(self, text: str) -> list[int]:
         return self.tokenizer(  # type: ignore[no-any-return]
@@ -75,6 +94,10 @@ class HFTokenizer:
             truncation=False,
             padding=False,
         ).input_ids
+
+    def decode(self, token_ids: Iterable[int] | torch.Tensor) -> str:
+        token_ids = caption_token_ids(token_ids, bos_token_id=self.bos_token_id, eos_token_id=self.eos_token_id)
+        return self.tokenizer.decode(token_ids, skip_special_tokens=True).strip()  # type: ignore[union-attr]
 
     def __call__(self, texts: str | list[str], context_length: Optional[int] = None) -> torch.LongTensor:
         if isinstance(texts, str):

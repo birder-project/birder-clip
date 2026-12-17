@@ -3,9 +3,11 @@ from collections.abc import Callable
 from typing import Any
 from typing import ClassVar
 from typing import Optional
+from typing import TypeAlias
 from typing import TypedDict
 
 import torch
+from birder.layers.moe import MoETrainingOutputType
 from birder.net.base import BaseNet as ImageEncoder
 from torch import nn
 from transformers import GenerationConfig
@@ -14,12 +16,14 @@ from transformers.generation.utils import GenerateOutput
 from transformers.generation.utils import GenerationMixin
 from transformers.modeling_outputs import CausalLMOutputWithPast
 
+from birder_clip.common.config_utils import merge_config
 from birder_clip.model_registry import Task
 from birder_clip.net.text.base import TextDecoderBaseNet
 from birder_clip.net.text.base import TextEncoderBaseNet
 
 DataShapeType = TypedDict("DataShapeType", {"data_shape": list[int]})
 SignatureType = TypedDict("SignatureType", {"inputs": list[DataShapeType], "outputs": list[DataShapeType]})
+ModelOutputType: TypeAlias = torch.Tensor | dict[str, Optional[torch.Tensor]]
 
 
 def get_image_text_signature(
@@ -36,6 +40,7 @@ def get_image_text_signature(
 
 class BaseNet(nn.Module):
     task: ClassVar[str] = str(Task.IMAGE_TEXT)
+    has_text_encoder: ClassVar[bool] = True
 
     def __init__(self, *, config: Optional[dict[str, Any]] = None) -> None:
         super().__init__()
@@ -47,7 +52,7 @@ class BaseNet(nn.Module):
 
         if config is not None:
             assert self.config is not None
-            self.config.update(config)  # Override with custom config
+            self.config = merge_config(self.config, config)  # Override with custom config, merging nested dicts
 
         self.image_encoder: ImageEncoder  # CoCa assumes a detector backbone
         self.text_encoder: Optional[TextEncoderBaseNet] = None
@@ -68,6 +73,34 @@ class BaseNet(nn.Module):
     ) -> None:
         raise RuntimeError(f"{self.__class__.__name__} does not support gradient checkpointing")
 
+    def _forward_image_features(
+        self,
+        image: torch.Tensor,
+        *,
+        grid_sizes: Optional[torch.Tensor] = None,
+        valid_mask: Optional[torch.Tensor] = None,
+        return_moe_training_output: bool = False,
+    ) -> tuple[torch.Tensor, Optional[MoETrainingOutputType]]:
+        moe_training_output: Optional[MoETrainingOutputType] = None
+        if grid_sizes is None:
+            if return_moe_training_output is True:
+                image_features_raw, moe_training_output = self.image_encoder.forward_features(
+                    image, return_moe_training_output=True  # type: ignore[call-arg]
+                )
+            else:
+                image_features_raw = self.image_encoder.forward_features(image)
+        else:
+            if return_moe_training_output is True:
+                image_features_raw, moe_training_output = self.image_encoder.forward_features(  # type: ignore[call-arg]
+                    image, grid_sizes=grid_sizes, valid_mask=valid_mask, return_moe_training_output=True
+                )
+            else:
+                image_features_raw = self.image_encoder.forward_features(  # type: ignore[call-arg]
+                    image, grid_sizes=grid_sizes, valid_mask=valid_mask
+                )
+
+        return (image_features_raw, moe_training_output)
+
     def forward(
         self,
         image: torch.Tensor,
@@ -76,7 +109,8 @@ class BaseNet(nn.Module):
         return_features: bool = False,
         grid_sizes: Optional[torch.Tensor] = None,
         valid_mask: Optional[torch.Tensor] = None,
-    ) -> torch.Tensor | dict[str, Optional[torch.Tensor]]:
+        return_moe_training_output: bool = False,
+    ) -> ModelOutputType | tuple[ModelOutputType, MoETrainingOutputType]:
         raise NotImplementedError
 
     def adjust_image_size(self, new_size: tuple[int, int]) -> None:
@@ -176,7 +210,18 @@ def generate_with_hf(
     if kwargs.get("use_cache") is True:
         raise ValueError("Caption generation does not support use_cache=True")
 
-    kwargs["use_cache"] = False
+    # Transformers v5 has no default length, without this HF falls back to 20 new tokens
+    has_length = kwargs.get("max_length") is not None or kwargs.get("max_new_tokens") is not None
+    if generation_config is None:
+        kwargs["use_cache"] = False
+        if has_length is False:
+            kwargs["max_length"] = context_length
+    else:
+        generation_config = copy.deepcopy(generation_config)
+        generation_config.use_cache = False
+        if has_length is False and generation_config.max_length is None and generation_config.max_new_tokens is None:
+            generation_config.max_length = context_length
+
     model = _HFGenerationWrapper(
         context_length=context_length,
         vocab_size=vocab_size,
@@ -225,7 +270,7 @@ class _HFGenerationWrapper(nn.Module, GenerationMixin):
                 f"{self.context_length}"
             )
 
-    def prepare_inputs_for_generation(  # type: ignore[override] # pylint: disable=arguments-differ
+    def prepare_inputs_for_generation(  # pylint: disable=arguments-differ
         self, input_ids: torch.LongTensor, **kwargs: Any
     ) -> dict[str, Any]:
         return {"input_ids": input_ids, **kwargs}

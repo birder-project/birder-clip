@@ -7,6 +7,7 @@ from typing import Optional
 from birder.data.transforms.classification import RGBType
 from birder.version import __version__ as birder_version
 
+from birder_clip.common.config_utils import merge_config
 from birder_clip.conf import settings
 from birder_clip.model_registry import registry
 from birder_clip.net.base import BaseNet
@@ -95,11 +96,7 @@ def get_image_text_model_config(
         model_config = {}
 
     if config is not None:
-        for key, value in config.items():
-            if key in {"image", "text", "decoder"} and isinstance(value, dict):
-                model_config[key] = {**model_config.get(key, {}), **value}
-            else:
-                model_config[key] = value
+        model_config = merge_config(model_config, config)
 
     if (
         image_encoder is not None
@@ -113,7 +110,7 @@ def get_image_text_model_config(
             image_config["network"] = image_encoder
         if image_encoder_config is not None:
             # Dict encoder metadata adds constructor args under "config".
-            image_config["config"] = {**image_config.get("config", {}), **image_encoder_config}
+            image_config["config"] = merge_config(image_config.get("config", {}), image_encoder_config)
         if input_channels is not None:
             image_config["input_channels"] = input_channels
         if image_size is not None:
@@ -128,7 +125,7 @@ def get_image_text_model_config(
             text_config["network"] = text_encoder
         if text_encoder_config is not None:
             # Dict encoder metadata adds constructor args under "config".
-            text_config["config"] = {**text_config.get("config", {}), **text_encoder_config}
+            text_config["config"] = merge_config(text_config.get("config", {}), text_encoder_config)
         if context_length is not None:
             text_config["context_length"] = context_length
 
@@ -139,7 +136,7 @@ def get_image_text_model_config(
         if text_decoder is not None:
             decoder_config["network"] = text_decoder
         if text_decoder_config is not None:
-            decoder_config["config"] = {**decoder_config.get("config", {}), **text_decoder_config}
+            decoder_config["config"] = merge_config(decoder_config.get("config", {}), text_decoder_config)
         if context_length is not None:
             decoder_config["context_length"] = context_length
 

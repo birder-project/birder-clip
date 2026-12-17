@@ -19,6 +19,7 @@ from birder_clip.inference.zero_shot import build_class_text_embeddings
 from birder_clip.inference.zero_shot_templates import TEMPLATE_SETS
 from birder_clip.model_registry import Task
 from birder_clip.model_registry import registry
+from birder_clip.net import CLIP
 from birder_clip.net.base import SignatureType
 from birder_clip.net.base import ZeroShotMixin
 from birder_clip.tokenizers import get_tokenizer
@@ -293,10 +294,20 @@ def main(args: argparse.Namespace) -> None:
         raise cli.ValidationError("--image-encoder is required for this network")
 
     if issubclass(net_type, ZeroShotMixin) is True:
-        if args.text_encoder is None and registered_config.get("text", {}).get("network") is None:
+        if (
+            net_type.has_text_encoder is True
+            and args.text_encoder is None
+            and registered_config.get("text", {}).get("network") is None
+        ):
             raise cli.ValidationError("--text-encoder is required for this network")
         if args.embed_dim is None and registered_config.get("embed_dim") is None:
             raise cli.ValidationError("--embed-dim is required for this network")
+
+    if net_type.has_text_encoder is False:
+        if args.text_encoder is not None:
+            raise cli.ValidationError("--text-encoder cannot be used with this network, it has no text encoder")
+        if args.text_encoder_config is not None:
+            raise cli.ValidationError("--text-encoder-config cannot be used with this network, it has no text encoder")
 
     reserved_model_config_keys = lib.get_reserved_model_config_keys(args.model_config)
     if len(reserved_model_config_keys) > 0:
@@ -323,8 +334,8 @@ def main(args: argparse.Namespace) -> None:
         raise cli.ValidationError("--class-file and --classes cannot be used together")
     if args.image_classifier is True and args.class_file is None and args.classes is None:
         raise cli.ValidationError("--image-classifier requires --class-file or --classes")
-    if args.image_classifier is True and issubclass(net_type, ZeroShotMixin) is False:
-        raise cli.ValidationError("--image-classifier requires a zero-shot capable network")
+    if args.image_classifier is True and issubclass(net_type, CLIP) is False:
+        raise cli.ValidationError("--image-classifier is only supported for CLIP networks")
     if args.classes is not None and len(args.classes) == 0:
         raise cli.ValidationError("--classes requires at least one class name")
     if args.template is not None and args.template_file is not None:

@@ -16,6 +16,7 @@ from typing import Optional
 import regex as re
 import torch
 
+from birder_clip.tokenizers.base import caption_token_ids
 from birder_clip.tokenizers.base import get_clean_fn
 from birder_clip.tokenizers.registry import register_tokenizer
 
@@ -160,13 +161,21 @@ class SimpleTokenizer:
 
         return bpe_tokens
 
-    def decode(self, token_ids: Iterable[int] | torch.Tensor) -> str:
-        if isinstance(token_ids, torch.Tensor):
-            token_ids = token_ids.cpu().tolist()
+    @property
+    def bos_token_id(self) -> int:
+        return self.sot_token_id
 
+    @property
+    def eos_token_id(self) -> int:
+        return self.eot_token_id
+
+    def decode(self, token_ids: Iterable[int] | torch.Tensor) -> str:
+        # Pad id 0 is a real vocab token ("!"), so padding is removed only by stopping at EOS, never by id
+        token_ids = caption_token_ids(token_ids, bos_token_id=self.sot_token_id, eos_token_id=self.eot_token_id)
+        token_ids = [token_id for token_id in token_ids if token_id != self.sot_token_id]
         text = "".join(self.decoder[token_id] for token_id in token_ids)
         byte_values = bytearray(self.byte_decoder[char] for char in text)
-        return byte_values.decode("utf-8", errors="replace").replace("</w>", " ")
+        return byte_values.decode("utf-8", errors="replace").replace("</w>", " ").strip()
 
     def __call__(self, texts: str | list[str], context_length: Optional[int] = None) -> torch.LongTensor:
         if isinstance(texts, str):

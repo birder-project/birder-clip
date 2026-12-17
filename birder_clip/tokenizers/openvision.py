@@ -3,10 +3,9 @@ from typing import Any
 from typing import Optional
 
 import torch
-from transformers import AutoTokenizer
 
-from birder_clip.conf import settings
 from birder_clip.tokenizers.base import get_clean_fn
+from birder_clip.tokenizers.hf import load_hf_tokenizer
 from birder_clip.tokenizers.registry import register_tokenizer
 
 
@@ -32,11 +31,7 @@ class OpenVisionTokenizer:
         self.cls_token_id = cls_token_id
         self.pad_token_id = pad_token_id
         self.num_special_tokens = 3
-        self.tokenizer = AutoTokenizer.from_pretrained(  # nosec B615
-            str(settings.TOKENIZERS_DIR.joinpath(source)),
-            local_files_only=True,
-            **kwargs,
-        )
+        self.tokenizer = load_hf_tokenizer(source, **kwargs)
 
     def encode(self, text: str) -> list[int]:
         return self.tokenizer(  # type: ignore[no-any-return]

@@ -1,8 +1,11 @@
 import argparse
+import contextlib
 import json
 import logging
+from collections.abc import Generator
 from pathlib import Path
 from typing import Any
+from typing import NamedTuple
 from typing import Optional
 
 import torch
@@ -28,6 +31,40 @@ def setup_file_logging(log_file_path: str | Path) -> logging.Handler:
     logging.getLogger("birder_clip").addHandler(file_handler)
 
     return file_handler
+
+
+class RNGState(NamedTuple):
+    cpu: torch.Tensor
+    device: Optional[torch.Tensor]
+
+
+def get_rng_state(device: torch.device) -> RNGState:
+    """
+    Capture the CPU RNG state and, for CUDA devices, the RNG state of the given device
+    """
+
+    device_state = None
+    if device.type == "cuda":
+        device_state = torch.cuda.get_rng_state(device)
+
+    return RNGState(torch.get_rng_state(), device_state)
+
+
+@contextlib.contextmanager
+def replay_rng_state(rng_state: RNGState, device: torch.device) -> Generator[None, None, None]:
+    """
+    Run the block with the given RNG state, the outer RNG state is restored on exit
+
+    Used to replay a forward pass with the same random draws (e.g., dropout, stochastic depth and MoE router noise).
+    """
+
+    devices = [device] if rng_state.device is not None else []
+    with torch.random.fork_rng(devices=devices):
+        torch.set_rng_state(rng_state.cpu)
+        if rng_state.device is not None:
+            torch.cuda.set_rng_state(rng_state.device, device)
+
+        yield
 
 
 def make_training_args_payload(args: argparse.Namespace) -> dict[str, Any]:

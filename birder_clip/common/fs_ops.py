@@ -1,3 +1,4 @@
+import copy
 import json
 import logging
 import re
@@ -150,10 +151,29 @@ class TrainingStates(NamedTuple):
     model_base_state: Optional[dict[str, Any]]
     ema_model_state: Optional[dict[str, Any]] = None
     extra_states: Optional[dict[str, Any]] = None
+    resized_param_names: tuple[str, ...] = ()  # Replaced by a resize after loading, their optimizer states are stale
 
     @classmethod
     def empty(cls) -> "TrainingStates":
         return cls(None, None, None, None, None)
+
+
+def adjust_size_and_get_replaced(
+    net: BaseNet, *, new_size: Optional[tuple[int, int]] = None, new_context_length: Optional[int] = None
+) -> list[str]:
+    """
+    Adjust the model image size and context length and return the names of the parameters replaced by the resize
+
+    Optimizer states saved for these parameters (e.g., moments of resized position embeddings) no longer match them.
+    """
+
+    params_before = dict(net.named_parameters())
+    if new_size is not None:
+        net.adjust_image_size(new_size)
+    if new_context_length is not None:
+        net.adjust_context_length(new_context_length)
+
+    return [name for name, param in net.named_parameters() if params_before.get(name) is not param]
 
 
 def _load_states(states_path: Path, device: torch.device) -> TrainingStates:
@@ -313,6 +333,7 @@ def load_checkpoint(
     new_size: Optional[tuple[int, int]] = None,
     new_context_length: Optional[int] = None,
     strict: bool = True,
+    load_states: bool = True,
 ) -> CheckpointStates:
     network_name = lib.get_image_text_network_name(
         network,
@@ -328,7 +349,10 @@ def load_checkpoint(
 
     logger.info(f"Loading model from {path} on device {device}...")
     model_dict: dict[str, Any] = torch.load(path, map_location=device, weights_only=True)
-    training_states = _load_states(states_path, device)
+    if load_states is True:
+        training_states = _load_states(states_path, device)
+    else:
+        training_states = TrainingStates.empty()
 
     signature: SignatureType = model_dict["signature"]
     rgb_stats: RGBType = model_dict["rgb_stats"]
@@ -361,16 +385,32 @@ def load_checkpoint(
     )
     net = registry.net_factory(network, config=model_config)
 
+    if new_size == size:
+        new_size = None
+    if new_context_length == context_length:
+        new_context_length = None
+
+    # When a checkpoint was trained with EMA:
+    #   The primary weights in the checkpoint file are the EMA weights
+    #   The base_state contain the non-EMA weights
     if training_states.model_base_state is not None:
         net.load_state_dict(training_states.model_base_state, strict=strict)
-        training_states = training_states._replace(ema_model_state=model_dict["state"])
+        ema_model_state = model_dict["state"]
+        if new_size is not None or new_context_length is not None:
+            ema_net = copy.deepcopy(net)
+            ema_net.load_state_dict(ema_model_state, strict=strict)
+            adjust_size_and_get_replaced(ema_net, new_size=new_size, new_context_length=new_context_length)
+            ema_model_state = ema_net.state_dict()
+
+        training_states = training_states._replace(ema_model_state=ema_model_state)
     else:
         net.load_state_dict(model_dict["state"], strict=strict)
 
-    if new_size is not None:
-        net.adjust_image_size(new_size)
-    if new_context_length is not None:
-        net.adjust_context_length(new_context_length)
+    if new_size is not None or new_context_length is not None:
+        resized_param_names = adjust_size_and_get_replaced(
+            net, new_size=new_size, new_context_length=new_context_length
+        )
+        training_states = training_states._replace(resized_param_names=tuple(resized_param_names))
 
     net.to(device)
 

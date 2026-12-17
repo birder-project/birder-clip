@@ -129,6 +129,19 @@ class TestCoCaLoss(unittest.TestCase):
         self.assertEqual(losses["contrastive_loss"].item(), 0.0)
         self.assertTrue(torch.allclose(losses["caption_loss"], expected_caption_loss))
 
+    def test_coca_caption_loss_suppressed_padding_logit(self) -> None:
+        criterion = CoCaLoss(clip_loss_weight=0.0, pad_token_id=0)
+        features = torch.rand(2, 8)
+        logits = torch.rand(2, 4, 6)
+        logits[..., 0] = float("-inf")
+        texts = torch.tensor([[1, 2, 0, 0], [1, 3, 4, 0]])
+
+        caption_loss = criterion(features, features, logits, texts, torch.ones([]))["caption_loss"]
+        expected_caption_loss = F.cross_entropy(logits[:, :-1].permute(0, 2, 1), texts[:, 1:], ignore_index=0)
+
+        self.assertTrue(torch.isfinite(caption_loss))
+        torch.testing.assert_close(caption_loss, expected_caption_loss)
+
 
 class TestCaptionLoss(unittest.TestCase):
     def test_caption_loss_full_length_logits(self) -> None:
@@ -187,3 +200,18 @@ class TestCaptionLoss(unittest.TestCase):
         expected_caption_loss = (token_loss * mask).sum() / mask.sum()
 
         self.assertTrue(torch.allclose(losses["caption_loss"], expected_caption_loss))
+
+    def test_caption_loss_z_loss(self) -> None:
+        criterion = CaptionLoss(pad_token_id=0, z_loss_weight=1e-2)
+        logits = torch.rand(2, 4, 6)
+        texts = torch.tensor([[1, 2, 0, 0], [1, 3, 4, 0]])
+
+        losses = criterion(logits, texts)
+        mask = texts[:, 1:] != 0
+        log_z = torch.logsumexp(logits[:, :-1], dim=-1)
+        expected_z_loss = (log_z.square() * mask).sum() / mask.sum() * 1e-2
+        expected_caption_loss = CaptionLoss(pad_token_id=0)(logits, texts)["caption_loss"]
+
+        self.assertListEqual(list(losses.keys()), ["caption_loss", "caption_z_loss"])
+        torch.testing.assert_close(losses["caption_z_loss"], expected_z_loss)
+        torch.testing.assert_close(losses["caption_loss"], expected_caption_loss)

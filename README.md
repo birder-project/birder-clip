@@ -23,7 +23,7 @@ Full training is supported, but for large-scale CLIP pretraining you are probabl
 1. Ensure your environment meets the minimum requirements:
    - Python 3.11 or newer
    - PyTorch 2.14.0 or newer (installed for your hardware/driver stack)
-   - Birder 0.8.3 or newer
+   - Birder 0.9.1 or newer
 
 1. Install the latest Birder CLIP version:
 
@@ -49,6 +49,18 @@ List available pretrained weights:
 python -m birder_clip.tools list-models --pretrained --verbose
 ```
 
+Download pretrained weights:
+
+```sh
+python -m birder_clip.tools download-model openai_clip_vit_l14
+```
+
+Some models use Hugging Face tokenizers, which must be downloaded once before first use:
+
+```sh
+python -m birder_clip.tools download-tokenizer --tokenizer siglip2_gemma
+```
+
 Run zero-shot classification on a directory of images:
 
 ```sh
@@ -64,7 +76,7 @@ python -m birder_clip.tools --help
 
 ## Training
 
-Birder CLIP includes training support for image-text datasets in CSV and WebDataset formats, including CLIP, CoCa and LiT-style workflows.
+Birder CLIP includes training support for image-text datasets in CSV and WebDataset formats, including CLIP, CoCa, MaMMUT, OpenVision v2 and LiT-style workflows.
 
 ## Project Status and Contributions
 
@@ -76,6 +88,8 @@ This is currently a personal project in active development. Suggestions, bug rep
 
 The code in this project is primarily licensed under Apache 2.0. See [LICENSE](LICENSE) for details.
 
+Portions of the code are adapted from third-party projects under the MIT and Apache 2.0 licenses, as noted in the header of each adapted source file. The package also includes OpenAI's CLIP BPE vocabulary (MIT), see [NOTICE](NOTICE).
+
 Some model implementations, pretrained weights, tokenizers and converted artifacts may be derived from or depend on projects and datasets with their own licenses and usage restrictions.
 
 **You are responsible for ensuring compliance with all licenses and conditions of any dependent licenses.**
@@ -83,8 +97,6 @@ Some model implementations, pretrained weights, tokenizers and converted artifac
 ### Disclaimer
 
 If you intend to use Birder CLIP, its pretrained weights, or any associated datasets in a commercial product, we strongly recommend seeking legal advice to ensure compliance with all relevant licenses and terms of use.
-
-It's the user's responsibility to ensure that their use of this project, including any pretrained weights or datasets, complies with all applicable licenses and legal requirements.
 
 ## Acknowledgments
 

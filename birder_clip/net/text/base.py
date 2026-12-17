@@ -8,6 +8,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from birder_clip.common.config_utils import merge_config
 from birder_clip.model_registry import Task
 
 logger = logging.getLogger(__name__)
@@ -38,7 +39,7 @@ class TextEncoderBaseNet(nn.Module):
 
         if config is not None:
             assert self.config is not None
-            self.config.update(config)  # Override with custom config
+            self.config = merge_config(self.config, config)  # Override with custom config, merging nested dicts
 
         if context_length is not None:
             self.context_length = context_length
@@ -58,6 +59,9 @@ class TextEncoderBaseNet(nn.Module):
         use_reentrant: bool = False,
     ) -> None:
         raise RuntimeError(f"{self.__class__.__name__} does not support gradient checkpointing")
+
+    def freeze_head(self) -> None:
+        raise NotImplementedError
 
     def forward_features(self, x: torch.Tensor) -> torch.Tensor:
         raise NotImplementedError
@@ -95,7 +99,7 @@ class TextDecoderBaseNet(nn.Module):
 
         if config is not None:
             assert self.config is not None
-            self.config.update(config)  # Override with custom config
+            self.config = merge_config(self.config, config)  # Override with custom config, merging nested dicts
 
         if context_length is not None:
             self.context_length = context_length
@@ -143,6 +147,36 @@ class CrossAttentionTextDecoderBaseNet(TextDecoderBaseNet):
         self, text_embeddings: torch.Tensor, image_tokens: torch.Tensor, cross_attn_mask: Optional[torch.Tensor] = None
     ) -> torch.Tensor:
         return self.forward_from_embeddings(text_embeddings, image_tokens, cross_attn_mask=cross_attn_mask)
+
+
+class DualModeTextDecoderBaseNet(TextDecoderBaseNet):
+    def __init__(self, *, config: Optional[dict[str, Any]] = None, context_length: Optional[int] = None) -> None:
+        super().__init__(config=config, context_length=context_length)
+        self.embedding_size: int
+
+    def freeze_contrastive_head(self) -> None:
+        raise NotImplementedError
+
+    def forward_contrastive_features(self, text: torch.Tensor) -> torch.Tensor:
+        raise NotImplementedError
+
+    def forward_contrastive_head(self, features: torch.Tensor, text: torch.Tensor) -> torch.Tensor:
+        raise NotImplementedError
+
+    def forward_contrastive(self, text: torch.Tensor) -> torch.Tensor:
+        features = self.forward_contrastive_features(text)
+        return self.forward_contrastive_head(features, text)
+
+    def forward_features(
+        self, text: torch.Tensor, image_tokens: torch.Tensor, image_valid_mask: Optional[torch.Tensor] = None
+    ) -> torch.Tensor:
+        raise NotImplementedError
+
+    def forward(
+        self, text: torch.Tensor, image_tokens: torch.Tensor, image_valid_mask: Optional[torch.Tensor] = None
+    ) -> torch.Tensor:
+        features = self.forward_features(text, image_tokens, image_valid_mask=image_valid_mask)
+        return self.forward_head(features)
 
 
 class VisualCausalTextDecoderBaseNet(TextDecoderBaseNet):

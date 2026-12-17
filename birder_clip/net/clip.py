@@ -9,12 +9,14 @@ from typing import Optional
 import torch
 import torch.nn.functional as F
 from birder.conf import settings
+from birder.layers.moe import MoETrainingOutputType
 from birder.model_registry import registry as birder_registry
 from birder.net.base import BaseNet as ImageEncoder
 from torch import nn
 
 from birder_clip.model_registry import registry
 from birder_clip.net.base import BaseNet
+from birder_clip.net.base import ModelOutputType
 from birder_clip.net.base import ZeroShotMixin
 from birder_clip.net.text.base import TextEncoderBaseNet
 
@@ -117,18 +119,36 @@ class CLIP(BaseNet, ZeroShotMixin):
         return_features: bool = False,
         grid_sizes: Optional[torch.Tensor] = None,
         valid_mask: Optional[torch.Tensor] = None,
-    ) -> torch.Tensor | dict[str, Optional[torch.Tensor]]:
-        image_features = self.encode_image(image, normalize=True, grid_sizes=grid_sizes, valid_mask=valid_mask)
+        return_moe_training_output: bool = False,
+    ) -> ModelOutputType | tuple[ModelOutputType, MoETrainingOutputType]:
+        moe_training_output: Optional[MoETrainingOutputType] = None
+        if return_moe_training_output is True:
+            if grid_sizes is None:
+                image_features, moe_training_output = self.image_encoder(image, return_moe_training_output=True)
+            else:
+                image_features, moe_training_output = self.image_encoder(
+                    image, grid_sizes=grid_sizes, valid_mask=valid_mask, return_moe_training_output=True
+                )
+
+            image_features = F.normalize(image_features, dim=-1)
+        else:
+            image_features = self.encode_image(image, normalize=True, grid_sizes=grid_sizes, valid_mask=valid_mask)
+
         text_features = self.encode_text(text, normalize=True)
         if return_features is True:
-            return {
+            output: ModelOutputType = {
                 "image_features": image_features,
                 "text_features": text_features,
                 "logit_scale": self.logit_scale.exp(),
                 "logit_bias": self.logit_bias,
             }
+        else:
+            output = self.forward_logits(image_features, text_features)
 
-        return self.forward_logits(image_features, text_features)
+        if moe_training_output is not None:
+            return (output, moe_training_output)
+
+        return output
 
 
 registry.register_model_config("clip", CLIP, config={})

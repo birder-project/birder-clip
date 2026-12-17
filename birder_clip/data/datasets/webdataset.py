@@ -1,5 +1,7 @@
 import logging
 from collections.abc import Callable
+from collections.abc import Iterable
+from collections.abc import Iterator
 from collections.abc import Sequence
 from functools import partial
 from typing import Any
@@ -27,6 +29,13 @@ def tokenize_caption(caption: str, tokenizer: Tokenizer) -> torch.Tensor:
     return tokenizer([caption])[0]
 
 
+def _wds_workersplitter(shuffle: bool) -> Callable[[Iterable[dict[str, Any]]], Iterator[dict[str, Any]]]:
+    if shuffle is True:
+        return birder_wds.ShuffledWorkerSplitter()
+
+    return wds.split_by_worker  # type: ignore[no-any-return]
+
+
 def make_wds_dataset(
     wds_path: str | list[str],
     dataset_size: int,
@@ -44,13 +53,13 @@ def make_wds_dataset(
     shuffle_buffer_size: Optional[int] = None,
     shuffle_initial_size: Optional[int] = None,
 ) -> torch.utils.data.IterableDataset:
-    if shuffle is True:
-        shardshuffle = 500
-    else:
-        shardshuffle = False
-
-    dataset = wds.WebDataset(
-        wds_path, shardshuffle=shardshuffle, nodesplitter=wds.split_by_node, cache_dir=cache_dir, empty_check=False
+    dataset = birder_wds.SizedWebDataset(
+        wds_path,
+        shardshuffle=False,
+        nodesplitter=birder_wds.NodeSplitter(),
+        workersplitter=_wds_workersplitter(shuffle),
+        cache_dir=cache_dir,
+        empty_check=False,
     )
     if shuffle is True:
         if shuffle_buffer_size is None:
@@ -59,7 +68,7 @@ def make_wds_dataset(
             shuffle_initial_size = birder_wds.WDS_INITIAL_SIZE
 
         logger.debug(f"Using buffer size of {shuffle_buffer_size} for shuffle with {shuffle_initial_size} initial size")
-        dataset = dataset.shuffle(shuffle_buffer_size, initial=shuffle_initial_size)
+        dataset = dataset.compose(birder_wds.SeededShuffle(shuffle_buffer_size, initial=shuffle_initial_size))
 
     return_keys = ["jpeg;jpg;png;webp"]
     return_keys = return_keys + [caption_key]

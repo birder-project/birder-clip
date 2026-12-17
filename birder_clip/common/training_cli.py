@@ -68,6 +68,18 @@ def add_loss_args(parser: argparse.ArgumentParser) -> None:
     group.add_argument(
         "--coca-contrastive-loss-weight", type=float, default=1.0, help="weight assigned to CoCa contrastive loss"
     )
+    group.add_argument(
+        "--caption-z-loss-weight",
+        type=float,
+        default=0.0,
+        help="weight assigned to caption z-loss (mean squared logsumexp of the logits), 0 disables it",
+    )
+    group.add_argument(
+        "--moe-training",
+        default=False,
+        action="store_true",
+        help="enable MoE training behavior, including auxiliary balancing losses and expert-bias updates",
+    )
 
 
 def add_freeze_args(parser: argparse.ArgumentParser) -> None:
@@ -113,7 +125,9 @@ def add_lr_wd_args(parser: argparse.ArgumentParser) -> None:
     group.add_argument("--lr", type=float, default=0.001, metavar="LR", help="base learning rate")
     group.add_argument("--bias-lr", type=float, metavar="LR", help="learning rate of biases")
     group.add_argument(
-        "--lr-scale", type=int, help="reference batch size for LR scaling, if provided, LR will be scaled accordingly"
+        "--lr-scale",
+        type=int,
+        help="reference batch size for LR scaling, if provided, --lr and --bias-lr are scaled",
     )
     group.add_argument(
         "--lr-scale-type", type=str, choices=["linear", "sqrt"], default="linear", help="learning rate scaling type"
@@ -248,7 +262,13 @@ def add_ema_args(
         "--model-ema-warmup",
         type=int,
         metavar="N",
-        help="number of epochs/steps before EMA is applied (defaults to warmup epochs/steps, pass 0 to disable warmup)",
+        help="number of epochs before EMA is applied (defaults to the learning rate warmup, pass 0 to disable warmup)",
+    )
+    group.add_argument(
+        "--no-model-ema-stochastic-rounding",
+        default=False,
+        action="store_true",
+        help="disable stochastic rounding of bfloat16 EMA updates (updates below bfloat16 resolution are lost)",
     )
 
 
@@ -418,7 +438,7 @@ def add_dataloader_args(parser: argparse.ArgumentParser) -> None:
         dest="drop_last",
         default=True,
         action="store_false",
-        help="do not drop the last incomplete batch",
+        help="keep the last incomplete batch instead of dropping it",
     )
 
 
@@ -671,7 +691,12 @@ def add_training_data_args(parser: argparse.ArgumentParser) -> None:
     group.add_argument("--wds-info", type=str, action="append", metavar="FILE", help="one or more wds info file paths")
     group.add_argument("--wds-cache-dir", type=str, metavar="DIR", help="webdataset cache directory")
     group.add_argument("--wds-train-size", type=int, metavar="N", help="size of the wds training set")
-    group.add_argument("--wds-val-size", type=int, metavar="N", help="size of the wds validation set")
+    group.add_argument(
+        "--wds-val-size",
+        type=int,
+        metavar="N",
+        help="size of the wds validation set (must match the actual size)",
+    )
     group.add_argument(
         "--wds-training-split", type=str, default="training", metavar="NAME", help="wds dataset train split"
     )
@@ -731,6 +756,8 @@ def common_args_validation(args: argparse.Namespace) -> None:
     # EMA
     if args.model_ema_steps < 1:
         raise ValidationError("--model-ema-steps must be >= 1")
+    if args.no_model_ema_stochastic_rounding is True and args.model_ema is False:
+        raise ValidationError("--no-model-ema-stochastic-rounding requires --model-ema")
 
     # Gradient checkpointing args
     if args.grad_checkpointing_segments is not None and args.grad_checkpointing_segments < 1:

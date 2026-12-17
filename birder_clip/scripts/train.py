@@ -54,6 +54,7 @@ from birder.data.datasets.webdataset import wds_args_from_info
 from birder.data.transforms.classification import get_rgb_stats
 from birder.data.transforms.classification import inference_preset
 from birder.data.transforms.naflex import inference_preset as naflex_inference_preset
+from birder.net.base import get_moe_spec
 from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
@@ -73,6 +74,7 @@ from birder_clip.model_registry import Task
 from birder_clip.model_registry import registry
 from birder_clip.net import CLIP
 from birder_clip.net import CoCa
+from birder_clip.net import MaMMUT
 from birder_clip.net.base import CaptionGeneratorMixin
 from birder_clip.net.base import get_image_text_signature
 from birder_clip.tokenizers import get_tokenizer
@@ -246,6 +248,7 @@ def train(args: argparse.Namespace) -> None:
             new_size=args.size,
             new_context_length=args.context_length,
             strict=not args.non_strict_weights,
+            load_states=False,
         )
         if checkpoint_rgb_stats != rgb_stats:
             logger.warning(
@@ -282,7 +285,7 @@ def train(args: argparse.Namespace) -> None:
     if args.loss == "clip":
         assert isinstance(net, CLIP)
     elif args.loss == "coca":
-        assert isinstance(net, CoCa)
+        assert isinstance(net, (CoCa, MaMMUT))
     elif args.loss == "caption":
         assert isinstance(net, CaptionGeneratorMixin)
 
@@ -299,6 +302,15 @@ def train(args: argparse.Namespace) -> None:
                     f"pad_token_id ({net.text_encoder.pad_token_id})"
                 )
 
+    # Warn when the tokenizer pad id does not match the pad id the dual-mode decoder masks in its contrastive pass,
+    # a decoder pad_token_id of None disables the masking (OpenCLIP legacy semantics)
+    decoder_pad_token_id = getattr(net.text_decoder, "pad_token_id", None)
+    if isinstance(net, MaMMUT) and decoder_pad_token_id is not None and tokenizer.pad_token_id != decoder_pad_token_id:
+        logger.warning(
+            f"Tokenizer pad token id ({tokenizer.pad_token_id}) does not match text decoder "
+            f"pad_token_id ({decoder_pad_token_id})"
+        )
+
     if args.naflex is True:
         patch_size = net.image_encoder.stem_stride
         if args.naflex_patch_sizes is not None:
@@ -310,6 +322,11 @@ def train(args: argparse.Namespace) -> None:
     if args.freeze_image_encoder is True:
         net.image_encoder.freeze(freeze_classifier=False)
         net.image_encoder.eval()
+
+    # Contrastive-only parameters receive no gradients when the contrastive loss is disabled
+    if args.loss == "coca" and args.coca_contrastive_loss_weight == 0.0:
+        assert isinstance(net, (CoCa, MaMMUT))
+        net.freeze_contrastive()
 
     if args.freeze_bn is True:
         net = training_utils.freeze_batchnorm2d(net)
@@ -331,6 +348,12 @@ def train(args: argparse.Namespace) -> None:
 
     # Compile network
     if args.compile is True:
+        if grad_accum_cache_negatives is True:
+            # The cached-negative replay restores the RNG state of the caching pass, compiled random ops must
+            # draw like eager mode to reproduce the cached features (set globally, options conflict with mode)
+            torch._inductor.config.fallback_random = True
+            logger.info("Using eager random number generation in compiled graphs for cached-negative replay")
+
         net = torch.compile(net, fullgraph=args.compile_fullgraph, mode=args.compile_mode)
 
     #
@@ -382,7 +405,12 @@ def train(args: argparse.Namespace) -> None:
             10000, (args.channels, *args.size), num_classes=10, transform=training_transform, tokenizer=tokenizer
         )
         validation_dataset = FakeImageTextData(
-            1000, (args.channels, *args.size), num_classes=10, transform=val_transform, tokenizer=tokenizer
+            1000,
+            (args.channels, *args.size),
+            num_classes=10,
+            transform=val_transform,
+            random_offset=10000,
+            tokenizer=tokenizer,
         )
 
     elif args.wds is True:
@@ -584,7 +612,7 @@ def train(args: argparse.Namespace) -> None:
         norm_weight_decay=args.norm_wd,
         custom_keys_weight_decay=custom_keys_weight_decay,
         custom_layer_weight_decay=custom_layer_weight_decay,
-        bias_lr=args.bias_lr,
+        bias_lr=training_utils.scale_optional_lr(args, args.bias_lr),
     )
 
     # Loss criteria
@@ -595,9 +623,10 @@ def train(args: argparse.Namespace) -> None:
             caption_loss_weight=args.coca_caption_loss_weight,
             clip_loss_weight=args.coca_contrastive_loss_weight,
             pad_token_id=tokenizer.pad_token_id,
+            z_loss_weight=args.caption_z_loss_weight,
         )
     elif args.loss == "caption":
-        criterion = CaptionLoss(pad_token_id=tokenizer.pad_token_id)
+        criterion = CaptionLoss(pad_token_id=tokenizer.pad_token_id, z_loss_weight=args.caption_z_loss_weight)
         caption_loss_mask = tokenizer.caption_loss_mask  # type: ignore[attr-defined]
     else:
         raise ValueError("Unsupported loss")
@@ -628,6 +657,8 @@ def train(args: argparse.Namespace) -> None:
             )
         else:
             optimizer.load_state_dict(training_states.optimizer_state)
+
+        training_utils.reset_optimizer_states(optimizer, net, training_states.resized_param_names)
 
         scheduler.load_state_dict(training_states.scheduler_state)
         if scaler is not None:
@@ -690,9 +721,11 @@ def train(args: argparse.Namespace) -> None:
         if (args.load_states is True or args.load_ema is True) and training_states.ema_model_state is not None:
             logger.info("Setting model EMA state...")
             if args.compile is True and hasattr(model_ema.module, "_orig_mod") is True:
-                model_ema.module._orig_mod.load_state_dict(training_states.ema_model_state)
+                model_ema.module._orig_mod.load_state_dict(
+                    training_states.ema_model_state, strict=not args.non_strict_weights
+                )
             else:
-                model_ema.module.load_state_dict(training_states.ema_model_state)
+                model_ema.module.load_state_dict(training_states.ema_model_state, strict=not args.non_strict_weights)
 
             assert training_states.extra_states is not None
             model_ema.n_averaged.copy_(training_states.extra_states["ema_state"]["n_averaged"])
@@ -758,6 +791,20 @@ def train(args: argparse.Namespace) -> None:
             },
         )
 
+    moe_spec = None
+    moe_expert_load_accumulator: Optional[training_utils.MoEExpertLoadAccumulator] = None
+    if args.moe_training is True:
+        moe_model = training_utils.unwrap_compiled_module(net_without_ddp).image_encoder
+        moe_spec = get_moe_spec(moe_model)
+        if moe_spec is None:
+            raise cli.ValidationError("--moe-training requires an image encoder with MoE support")
+
+        if moe_spec.requires_expert_bias_update is True:
+            moe_expert_load_accumulator = training_utils.MoEExpertLoadAccumulator()
+            moe_expert_bias_updater = moe_model.update_moe_expert_biases
+
+    return_moe_training_output = moe_spec is not None and moe_spec.requires_training_output is True
+
     #
     # Training loop
     #
@@ -767,10 +814,24 @@ def train(args: argparse.Namespace) -> None:
         if naflex_batch_processor is not None:
             naflex_batch_processor.set_epoch(begin_epoch)
 
+        # Continue the sampler stream from where the previous run stopped (per rank)
+        train_sampler.set_start_sample((begin_epoch - 1) * epoch_num_batches * batch_size)
         train_iter = iter(training_loader)
 
     running_loss = training_utils.SmoothedValue(window_size=64)
-    running_val_loss = training_utils.SmoothedValue()
+    running_moe_aux_loss: Optional[training_utils.SmoothedValue] = None
+    if moe_spec is not None and moe_spec.has_auxiliary_loss is True:
+        running_moe_aux_loss = training_utils.SmoothedValue(window_size=64)
+
+    val_loss_names = {
+        "clip": ["contrastive_loss"],
+        "coca": ["contrastive_loss", "caption_loss"],
+        "caption": ["caption_loss"],
+    }[args.loss]
+    if args.loss in ("coca", "caption") and args.caption_z_loss_weight > 0.0:
+        val_loss_names.append("caption_z_loss")
+
+    running_val_losses = {name: training_utils.SmoothedValue(window_size=1) for name in val_loss_names}
 
     if grad_accum_cache_negatives is True:
         logger.info("Using cached negatives for gradient accumulation")
@@ -788,9 +849,13 @@ def train(args: argparse.Namespace) -> None:
 
         # Clear metrics
         running_loss.clear()
-        running_val_loss.clear()
+        if running_moe_aux_loss is not None:
+            running_moe_aux_loss.clear()
 
-        if args.distributed is True or virtual_epoch_mode is True:
+        for meter in running_val_losses.values():
+            meter.clear()
+
+        if virtual_epoch_mode is False:
             train_sampler.set_epoch(epoch)
 
         progress = tqdm(
@@ -816,6 +881,7 @@ def train(args: argparse.Namespace) -> None:
 
         accum_batches: list[tuple[torch.Tensor, torch.Tensor, dict[str, torch.Tensor]]] = []
         accum_features: dict[str, list[torch.Tensor]] = {"image_features": [], "text_features": []}
+        accum_rng_states: list[clip_training_utils.RNGState] = []
         for i, (_, images, texts) in batch_iter:
             batch_kwargs: dict[str, torch.Tensor] = {}
             if args.naflex is True:
@@ -838,6 +904,7 @@ def train(args: argparse.Namespace) -> None:
                 if fsdp_mode is True and args.no_broadcast_buffers is False:
                     fsdp_utils.broadcast_module_buffers(net)
 
+                accum_rng_states.append(clip_training_utils.get_rng_state(device))
                 with torch.no_grad():
                     with torch.amp.autocast(device.type, enabled=args.amp, dtype=amp_dtype):
                         model_out = net(images, texts, return_features=True, **batch_kwargs)
@@ -851,6 +918,7 @@ def train(args: argparse.Namespace) -> None:
 
                 optimizer.zero_grad()
                 replay_losses: list[torch.Tensor] = []
+                replay_moe_aux_losses: list[torch.Tensor] = []
                 for j, (accum_images, accum_texts, accum_kwargs) in enumerate(accum_batches):
                     replay_requires_gradient_sync = j == len(accum_batches) - 1
                     sync_context = no_sync_cm if replay_requires_gradient_sync is False else nullcontext
@@ -861,7 +929,22 @@ def train(args: argparse.Namespace) -> None:
 
                     with sync_context():
                         with torch.amp.autocast(device.type, enabled=args.amp, dtype=amp_dtype):
-                            model_out = net(accum_images, accum_texts, return_features=True, **accum_kwargs)
+                            # Replay with the RNG state of the caching pass, so random draws
+                            # (e.g., stochastic depth and MoE router noise) reproduce the cached features
+                            with clip_training_utils.replay_rng_state(accum_rng_states[j], device):
+                                if return_moe_training_output is True:
+                                    model_out, moe_training_output = net(
+                                        accum_images,
+                                        accum_texts,
+                                        return_features=True,
+                                        return_moe_training_output=True,
+                                        **accum_kwargs,
+                                    )
+                                    if moe_expert_load_accumulator is not None:
+                                        moe_expert_load_accumulator.add(moe_training_output["expert_loads"])
+                                else:
+                                    model_out = net(accum_images, accum_texts, return_features=True, **accum_kwargs)
+
                             image_features = torch.concat(
                                 accum_features["image_features"][:j]
                                 + [model_out["image_features"]]
@@ -888,20 +971,31 @@ def train(args: argparse.Namespace) -> None:
                                 logit_bias=logit_bias,
                             )
                             replay_raw_loss = sum(losses.values())
+                            replay_losses.append(replay_raw_loss.detach())
+                            if moe_spec is not None and moe_spec.has_auxiliary_loss is True:
+                                # The auxiliary loss is computed over the current microbatch only
+                                replay_moe_aux_loss = moe_training_output["auxiliary_loss"]
+                                replay_moe_aux_losses.append(replay_moe_aux_loss.detach())
+                                replay_raw_loss = replay_raw_loss + replay_moe_aux_loss / effective_accum_steps
 
-                        replay_losses.append(replay_raw_loss.detach())
                         if scaler is not None:
                             scaler.scale(replay_raw_loss).backward()
                         else:
                             replay_raw_loss.backward()
 
+                # Each replay loss is computed over all the accumulated microbatches
+                loss_samples = sum(accum_texts.size(0) for _, accum_texts, _ in accum_batches)
                 accum_batches.clear()
+                accum_rng_states.clear()
                 for features in accum_features.values():
                     features.clear()
 
-                raw_loss = torch.stack(replay_losses).mean()
+                task_loss = torch.stack(replay_losses).mean()
+                if len(replay_moe_aux_losses) > 0:
+                    moe_aux_loss = torch.stack(replay_moe_aux_losses).mean()
 
             else:
+                loss_samples = texts.size(0)
                 sync_context = no_sync_cm if optimizer_update is False else nullcontext
                 if fsdp_mode is True and grad_accum_steps > 1:
                     net.set_requires_gradient_sync(requires_gradient_sync=optimizer_update)
@@ -911,7 +1005,15 @@ def train(args: argparse.Namespace) -> None:
                 # Forward and backward
                 with sync_context():
                     with torch.amp.autocast(device.type, enabled=args.amp, dtype=amp_dtype):
-                        model_out = net(images, texts, return_features=True, **batch_kwargs)
+                        if return_moe_training_output is True:
+                            model_out, moe_training_output = net(
+                                images, texts, return_features=True, return_moe_training_output=True, **batch_kwargs
+                            )
+                            if moe_expert_load_accumulator is not None:
+                                moe_expert_load_accumulator.add(moe_training_output["expert_loads"])
+                        else:
+                            model_out = net(images, texts, return_features=True, **batch_kwargs)
+
                         if args.loss == "coca":
                             losses = criterion(
                                 image_features=model_out["image_features"],
@@ -935,7 +1037,11 @@ def train(args: argparse.Namespace) -> None:
                                 logit_bias=model_out["logit_bias"],
                             )
 
-                        raw_loss = sum(losses.values())
+                        task_loss = sum(losses.values())
+                        raw_loss = task_loss
+                        if moe_spec is not None and moe_spec.has_auxiliary_loss is True:
+                            moe_aux_loss = moe_training_output["auxiliary_loss"]
+                            raw_loss = task_loss + moe_aux_loss
 
                     loss = raw_loss / effective_accum_steps
                     if scaler is not None:
@@ -958,6 +1064,11 @@ def train(args: argparse.Namespace) -> None:
 
                     optimizer.step()
 
+                if moe_expert_load_accumulator is not None:
+                    moe_expert_load_accumulator.flush(
+                        moe_expert_bias_updater  # pylint: disable=possibly-used-before-assignment
+                    )
+
                 optimizer.zero_grad()
                 if hasattr(training_utils.unwrap_compiled_module(net_without_ddp), "logit_scale") is True:
                     with torch.no_grad():
@@ -978,7 +1089,9 @@ def train(args: argparse.Namespace) -> None:
                     model_ema.n_averaged.fill_(0)
 
             # Statistics
-            running_loss.update(raw_loss.detach())
+            running_loss.update(task_loss.detach(), n=loss_samples)
+            if running_moe_aux_loss is not None:
+                running_moe_aux_loss.update(moe_aux_loss.detach(), n=loss_samples)
 
             # Write statistics, cached-negative accumulation reaches this block only on optimizer-update boundaries
             if (i + 1) // args.log_interval > (last_idx + 1) // args.log_interval or i == last_batch_idx:
@@ -996,6 +1109,8 @@ def train(args: argparse.Namespace) -> None:
                 cur_lr = float(max(scheduler.get_last_lr()))
 
                 running_loss.synchronize_between_processes(device)
+                if running_moe_aux_loss is not None:
+                    running_moe_aux_loss.synchronize_between_processes(device)
 
                 with training_utils.single_handler_logging(logger, file_handler, enabled=not disable_tqdm) as log:
                     log.info(
@@ -1007,6 +1122,11 @@ def train(args: argparse.Namespace) -> None:
                         f"R: {rate:.1f} samples/s  "
                         f"LR: {cur_lr:.4e}"
                     )
+                    if running_moe_aux_loss is not None:
+                        log.info(
+                            f"[Trn] Epoch {epoch}/{epochs-1}, iter {i+1}/{last_batch_idx+1}  "
+                            f"MoE auxiliary loss: {running_moe_aux_loss.avg:.4f}"
+                        )
 
                 if training_utils.is_global_primary(args) is True:
                     summary_writer.add_scalars(
@@ -1014,6 +1134,12 @@ def train(args: argparse.Namespace) -> None:
                         {"training": running_loss.avg},
                         ((epoch - 1) * epoch_samples) + ((i + 1) * batch_size * args.world_size),
                     )
+                    if running_moe_aux_loss is not None:
+                        summary_writer.add_scalars(
+                            "loss",
+                            {"moe_auxiliary": running_moe_aux_loss.avg},
+                            ((epoch - 1) * epoch_samples) + ((i + 1) * batch_size * args.world_size),
+                        )
 
             # Update progress bar
             progress.update(n=batch_size * args.world_size)
@@ -1023,6 +1149,10 @@ def train(args: argparse.Namespace) -> None:
         # Epoch training metrics
         running_loss.synchronize_between_processes(device)
         logger.info(f"[Trn] Epoch {epoch}/{epochs-1} training_loss: {running_loss.global_avg:.4f}")
+        if running_moe_aux_loss is not None:
+            logger.info(
+                f"[Trn] Epoch {epoch}/{epochs-1} training_moe_auxiliary_loss: {running_moe_aux_loss.global_avg:.4f}"
+            )
 
         # Validation
         epoch_val_loss = None
@@ -1049,6 +1179,13 @@ def train(args: argparse.Namespace) -> None:
                             "grid_sizes": grid_sizes.to(device, non_blocking=True),
                             "valid_mask": valid_mask.to(device, non_blocking=True),
                         }
+
+                    # Count caption targets on the CPU tensor, before the transfer, to avoid a device sync
+                    num_caption_targets = 0
+                    if args.loss == "caption":
+                        num_caption_targets = int(caption_loss_mask(texts).sum().item())
+                    elif args.loss == "coca":
+                        num_caption_targets = int(texts[:, 1:].ne(tokenizer.pad_token_id).sum().item())
 
                     images = images.to(device, dtype=model_dtype, non_blocking=True)
                     texts = texts.to(device, non_blocking=True)
@@ -1078,13 +1215,13 @@ def train(args: argparse.Namespace) -> None:
                                 logit_bias=model_out["logit_bias"],
                             )
 
-                        val_loss = sum(losses.values())
-
                     # Statistics
-                    running_val_loss.update(val_loss.detach())
+                    for name, value in losses.items():
+                        n = num_caption_targets if name in ("caption_loss", "caption_z_loss") else texts.size(0)
+                        running_val_losses[name].update(value.detach(), n=n)
 
                     # Update progress bar
-                    progress.update(n=batch_size * args.world_size)
+                    progress.update(n=texts.size(0) * args.world_size)
 
             time_now = time.time()
             rate = len(validation_dataset) / (time_now - epoch_start)
@@ -1097,15 +1234,27 @@ def train(args: argparse.Namespace) -> None:
 
             progress.close()
 
-            running_val_loss.synchronize_between_processes(device)
-            epoch_val_loss = running_val_loss.global_avg
+            val_loss_parts: dict[str, float] = {}
+            for name, meter in running_val_losses.items():
+                meter.synchronize_between_processes(device)
+                # No valid targets (e.g., all-padding captions) counts as zero, like CaptionLoss does per batch
+                val_loss_parts[name] = meter.global_avg if meter.count > 0 else 0.0
+
+            epoch_val_loss = sum(val_loss_parts.values())
 
             # Write statistics
             if training_utils.is_global_primary(args) is True:
-                summary_writer.add_scalars("loss", {"validation": epoch_val_loss}, epoch * epoch_samples)
+                val_scalars = {"validation": epoch_val_loss}
+                if len(val_loss_parts) > 1:
+                    val_scalars.update({f"validation_{name}": value for name, value in val_loss_parts.items()})
+
+                summary_writer.add_scalars("loss", val_scalars, epoch * epoch_samples)
 
             # Epoch validation metrics
             logger.info(f"[Val] Epoch {epoch}/{epochs-1} validation_loss: {epoch_val_loss:.4f}")
+            if len(val_loss_parts) > 1:
+                for name, value in val_loss_parts.items():
+                    logger.info(f"[Val] Epoch {epoch}/{epochs-1} validation_{name}: {value:.4f}")
 
         # Learning rate scheduler update
         if step_update is False:
@@ -1221,6 +1370,7 @@ def get_args_parser() -> argparse.ArgumentParser:
             "    --text-encoder transformer_encoder \\\n"
             "    --embed-dim 512 \\\n"
             '    --model-config \'{"visual_pool": {"num_heads": 16}}\' \\\n'
+            "    --text-encoder-config '{\"pad_token_id\": 0}' \\\n"
             "    --loss coca \\\n"
             "    --coca-caption-loss-weight 2.0 \\\n"
             "    --batch-size 384 \\\n"
@@ -1272,6 +1422,11 @@ def validate_args(args: argparse.Namespace) -> None:
     # Script specific checks
     if registry.exists(args.network, task=Task.IMAGE_TEXT) is False:
         raise cli.ValidationError(f"--network {args.network} not supported, see list-models tool for available options")
+    if registry.all_nets[args.network.lower()].has_text_encoder is False:
+        if args.text_encoder is not None:
+            raise cli.ValidationError("--text-encoder cannot be used with this network, it has no text encoder")
+        if args.text_encoder_config is not None:
+            raise cli.ValidationError("--text-encoder-config cannot be used with this network, it has no text encoder")
 
     if args.image_encoder_pretrained is not None and args.resume_epoch is not None:
         raise cli.ValidationError("--image-encoder-pretrained cannot be used with --resume-epoch")
@@ -1288,10 +1443,20 @@ def validate_args(args: argparse.Namespace) -> None:
     if args.grad_accum_cache_negatives is True and args.loss != "clip":
         raise cli.ValidationError("--grad-accum-cache-negatives is only supported with --loss clip")
 
-    if args.coca_caption_loss_weight < 0.0:
-        raise cli.ValidationError("--coca-caption-loss-weight must be non-negative")
+    if args.coca_caption_loss_weight <= 0.0:
+        raise cli.ValidationError("--coca-caption-loss-weight must be greater than 0")
     if args.coca_contrastive_loss_weight < 0.0:
         raise cli.ValidationError("--coca-contrastive-loss-weight must be non-negative")
+    if args.caption_z_loss_weight < 0.0:
+        raise cli.ValidationError("--caption-z-loss-weight must be non-negative")
+
+    if args.moe_training is True:
+        if args.batch_size % 8 != 0:
+            raise cli.ValidationError("--moe-training requires local --batch-size to be divisible by 8")
+        if args.drop_last is False:
+            raise cli.ValidationError("--moe-training cannot be used with --no-drop-last")
+        if args.freeze_image_encoder is True:
+            raise cli.ValidationError("--moe-training cannot be used with --freeze-image-encoder")
 
     if args.openvision_v2_keep_ratio is not None:
         if args.openvision_v2_keep_ratio <= 0.0 or args.openvision_v2_keep_ratio > 1.0:

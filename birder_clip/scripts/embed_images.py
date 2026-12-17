@@ -395,6 +395,11 @@ def validate_args(args: argparse.Namespace) -> None:
         raise cli.ValidationError("--network is required")
     if registry.exists(args.network, task=Task.IMAGE_TEXT) is False:
         raise cli.ValidationError(f"--network {args.network} not supported, see list-models tool for available options")
+    if registry.all_nets[args.network.lower()].has_text_encoder is False:
+        if args.text_encoder is not None:
+            raise cli.ValidationError("--text-encoder cannot be used with this network, it has no text encoder")
+        if args.text_encoder_config is not None:
+            raise cli.ValidationError("--text-encoder-config cannot be used with this network, it has no text encoder")
     if args.center_crop > 1 or args.center_crop <= 0.0:
         raise cli.ValidationError(f"--center-crop must be in range of (0, 1.0], got {args.center_crop}")
     if args.parallel is True and args.gpu is False:

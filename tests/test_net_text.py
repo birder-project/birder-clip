@@ -4,6 +4,7 @@ import unittest
 import torch
 
 from birder_clip.model_registry import registry
+from birder_clip.net.text.base import DualModeTextDecoderBaseNet
 from birder_clip.net.text.base import VisualCausalTextDecoderBaseNet
 from birder_clip.net.text.encoder import _global_pool
 
@@ -95,6 +96,101 @@ class TestTextNetworks(unittest.TestCase):
 
         self.assertSequenceEqual(logits.shape, (2, 5, TEST_VOCAB_SIZE))
         self.assertTrue(torch.isfinite(logits).all())
+
+    def test_text_dual_mode_decoder_forward(self) -> None:
+        net = registry.text_decoder_factory(
+            "dual_mode_decoder",
+            config={"vocab_size": TEST_VOCAB_SIZE, "hidden_dim": 192, "num_heads": 3, "num_layers": 3, "kv_dim": 96},
+            context_length=TEST_CONTEXT_LENGTH,
+        )
+
+        self.assertIsInstance(net, DualModeTextDecoderBaseNet)
+
+        # Cross-attention every cross_attn_ratio (default 2) blocks, starting at block 0
+        self.assertListEqual([block.cross_attn is not None for block in net.decoder.block], [True, False, True])
+
+        text = torch.randint(1, TEST_VOCAB_SIZE, (2, TEST_CONTEXT_LENGTH))
+        image_tokens = torch.rand(2, 6, net.kv_dim)
+        logits = net(text, image_tokens)
+        embedding = net.forward_contrastive(text)
+
+        self.assertSequenceEqual(logits.shape, (2, TEST_CONTEXT_LENGTH, TEST_VOCAB_SIZE))
+        self.assertTrue(torch.isfinite(logits).all())
+        self.assertEqual(net.embedding_size, net.hidden_dim)
+        self.assertSequenceEqual(embedding.shape, (2, net.embedding_size))
+        self.assertTrue(torch.isfinite(embedding).all())
+
+        adjusted_context_length = TEST_CONTEXT_LENGTH + 4
+        net.adjust_context_length(adjusted_context_length)
+        text = torch.randint(1, TEST_VOCAB_SIZE, (2, adjusted_context_length))
+        logits = net(text, image_tokens)
+        embedding = net.forward_contrastive(text)
+
+        self.assertSequenceEqual(logits.shape, (2, adjusted_context_length, TEST_VOCAB_SIZE))
+        self.assertSequenceEqual(embedding.shape, (2, net.embedding_size))
+
+    def test_text_dual_mode_decoder_projection(self) -> None:
+        net = registry.text_decoder_factory(
+            "dual_mode_decoder",
+            config={
+                "vocab_size": TEST_VOCAB_SIZE,
+                "hidden_dim": 192,
+                "num_heads": 3,
+                "num_layers": 2,
+                "output_dim": 64,
+            },
+            context_length=TEST_CONTEXT_LENGTH,
+        )
+
+        text = torch.randint(1, TEST_VOCAB_SIZE, (2, TEST_CONTEXT_LENGTH))
+        embedding = net.forward_contrastive(text)
+
+        self.assertEqual(net.embedding_size, 64)
+        self.assertSequenceEqual(embedding.shape, (2, 64))
+
+    def test_text_dual_mode_decoder_contrastive_pass_ignores_padding(self) -> None:
+        net = registry.text_decoder_factory(
+            "dual_mode_decoder",
+            config={"vocab_size": TEST_VOCAB_SIZE, "hidden_dim": 192, "num_heads": 3, "num_layers": 2},
+            context_length=TEST_CONTEXT_LENGTH,
+        )
+        net.eval()
+
+        # The same caption with and without trailing padding (pad_token_id=0)
+        text = torch.tensor([[1, 2, 3]])
+        padded_text = torch.tensor([[1, 2, 3, 0, 0, 0, 0, 0]])
+        with torch.inference_mode():
+            embedding = net.forward_contrastive(text)
+            padded_embedding = net.forward_contrastive(padded_text)
+
+        torch.testing.assert_close(embedding, padded_embedding)
+
+        # Bidirectional: an earlier position depends on later tokens
+        changed_text = torch.tensor([[1, 2, 4]])
+        with torch.inference_mode():
+            features = net.forward_contrastive_features(text)
+            changed_features = net.forward_contrastive_features(changed_text)
+
+        self.assertFalse(torch.allclose(features[:, 0], changed_features[:, 0]))
+
+    def test_text_dual_mode_decoder_image_valid_mask(self) -> None:
+        net = registry.text_decoder_factory(
+            "dual_mode_decoder",
+            config={"vocab_size": TEST_VOCAB_SIZE, "hidden_dim": 192, "num_heads": 3, "num_layers": 2},
+            context_length=TEST_CONTEXT_LENGTH,
+        )
+        net.eval()
+
+        # Padded image tokens masked out match the unpadded image tokens
+        text = torch.randint(1, TEST_VOCAB_SIZE, (1, TEST_CONTEXT_LENGTH))
+        image_tokens = torch.rand(1, 6, net.kv_dim)
+        padded_image_tokens = torch.concat([image_tokens, torch.rand(1, 3, net.kv_dim)], dim=1)
+        image_valid_mask = torch.tensor([[True] * 6 + [False] * 3])
+        with torch.inference_mode():
+            features = net.forward_features(text, image_tokens)
+            padded_features = net.forward_features(text, padded_image_tokens, image_valid_mask=image_valid_mask)
+
+        torch.testing.assert_close(features, padded_features)
 
     def test_text_visual_causal_text_decoder_forward(self) -> None:
         net = registry.text_decoder_factory(

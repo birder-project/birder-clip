@@ -3,6 +3,7 @@ import argparse
 from birder.common import cli
 
 from birder_clip.tools import convert_model
+from birder_clip.tools import download_model
 from birder_clip.tools import download_tokenizer
 from birder_clip.tools import list_models
 from birder_clip.tools import model_info
@@ -19,6 +20,7 @@ def main() -> None:
         epilog=(
             "Usage examples:\n"
             "python -m birder_clip.tools convert-model --network openai_clip_vit_l14 --resize 336\n"
+            "python -m birder_clip.tools download-model openai_clip_vit_l14\n"
             "python -m birder_clip.tools download-tokenizer --tokenizer timm/ViT-SO400M-14-SigLIP2\n"
             "python -m birder_clip.tools list-models --pretrained\n"
             "python -m birder_clip.tools model-info --network openai_clip_vit_l14 --epoch 0\n"
@@ -32,6 +34,7 @@ def main() -> None:
     )
     subparsers = parser.add_subparsers(dest="cmd", required=True)
     convert_model.set_parser(subparsers)
+    download_model.set_parser(subparsers)
     download_tokenizer.set_parser(subparsers)
     list_models.set_parser(subparsers)
     model_info.set_parser(subparsers)

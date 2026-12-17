@@ -48,7 +48,32 @@ class TestSimpleTokenizer(unittest.TestCase):
         tokenizer = simple_tokenizer.SimpleTokenizer()
 
         decoded = tokenizer.decode(tokenizer.encode("a photo of a bird"))
-        self.assertEqual(decoded.strip(), "a photo of a bird")
+        self.assertEqual(decoded, "a photo of a bird")
+        self.assertEqual(tokenizer.decode(tokenizer.encode("a bird!")), "a bird !")
+
+    def test_decode_model_tokens(self) -> None:
+        tokenizer = simple_tokenizer.SimpleTokenizer(context_length=12)
+        self.assertEqual(tokenizer.bos_token_id, tokenizer.sot_token_id)
+        self.assertEqual(tokenizer.eos_token_id, tokenizer.eot_token_id)
+
+        # Special tokens and the padding after EOS are dropped
+        tokens = tokenizer("a photo of a bird")[0]
+        self.assertEqual(tokenizer.decode(tokens), "a photo of a bird")
+        self.assertEqual(tokenizer.decode(tokens.tolist()), "a photo of a bird")
+
+        # Anything after the first EOS is dropped (e.g., tokens generated past EOS)
+        body = tokenizer.encode("a bird")
+        extra = tokenizer.encode("photo")
+        token_ids = [tokenizer.sot_token_id, *body, tokenizer.eot_token_id, *extra, tokenizer.eot_token_id]
+        self.assertEqual(tokenizer.decode(token_ids), "a bird")
+
+        # Without EOS (e.g., generation stopped at max length) all tokens are kept
+        self.assertEqual(tokenizer.decode([tokenizer.sot_token_id, *body]), "a bird")
+        self.assertEqual(tokenizer.decode([]), "")
+
+        # BOS inside the sequence is dropped as well, while token id 0 ("!") is kept
+        token_ids = [tokenizer.sot_token_id, body[0], tokenizer.sot_token_id, body[1], 0, tokenizer.eot_token_id]
+        self.assertEqual(tokenizer.decode(token_ids), "a bird !")
 
     def test_call(self) -> None:
         tokenizer = simple_tokenizer.SimpleTokenizer()

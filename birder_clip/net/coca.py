@@ -18,6 +18,7 @@ from typing import Optional
 import torch
 import torch.nn.functional as F
 from birder.conf import settings
+from birder.layers.moe import MoETrainingOutputType
 from birder.model_registry import registry as birder_registry
 from birder.net.base import BaseNet as ImageEncoder
 from torch import nn
@@ -27,6 +28,7 @@ from transformers.generation.utils import GenerateOutput
 from birder_clip.model_registry import registry
 from birder_clip.net.base import BaseNet
 from birder_clip.net.base import CaptionGeneratorMixin
+from birder_clip.net.base import ModelOutputType
 from birder_clip.net.base import ZeroShotMixin
 from birder_clip.net.base import generate_with_hf
 from birder_clip.net.text.base import CrossAttentionTextDecoderBaseNet
@@ -127,6 +129,10 @@ class CoCa(BaseNet, CaptionGeneratorMixin, ZeroShotMixin):
         assert isinstance(text_encoder, TextEncoderBaseNet)
         assert text_encoder.embedding_size == embed_dim
 
+        # The decoder consumes the text encoder token features, a non-causal encoder would leak future tokens
+        if getattr(text_encoder, "causal_mask", False) is not True:
+            raise ValueError("CoCa requires a causal text encoder")
+
         decoder_model_config = {
             "vocab_size": text_encoder.vocab_size,
             "hidden_dim": text_encoder.hidden_dim,
@@ -222,6 +228,19 @@ class CoCa(BaseNet, CaptionGeneratorMixin, ZeroShotMixin):
             use_reentrant=use_reentrant,
         )
 
+    def freeze_contrastive(self) -> None:
+        if self.visual_contrastive_pool is not None:
+            for param in self.visual_contrastive_pool.parameters():
+                param.requires_grad_(False)
+
+        for param in self.visual_projection.parameters():
+            param.requires_grad_(False)
+
+        self.text_encoder.freeze_head()
+        self.logit_scale.requires_grad_(False)
+        if self.logit_bias is not None:
+            self.logit_bias.requires_grad_(False)
+
     def _encode_image(
         self,
         image: torch.Tensor,
@@ -229,13 +248,14 @@ class CoCa(BaseNet, CaptionGeneratorMixin, ZeroShotMixin):
         *,
         grid_sizes: Optional[torch.Tensor] = None,
         valid_mask: Optional[torch.Tensor] = None,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        if grid_sizes is None:
-            image_features_raw = self.image_encoder.forward_features(image)
-        else:
-            image_features_raw = self.image_encoder.forward_features(  # type: ignore[call-arg]
-                image, grid_sizes=grid_sizes, valid_mask=valid_mask
-            )
+        return_moe_training_output: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor, Optional[MoETrainingOutputType]]:
+        image_features_raw, moe_training_output = self._forward_image_features(
+            image,
+            grid_sizes=grid_sizes,
+            valid_mask=valid_mask,
+            return_moe_training_output=return_moe_training_output,
+        )
 
         image_tokens = self.image_encoder.flatten_features(image_features_raw)
         image_valid_mask = None
@@ -255,7 +275,7 @@ class CoCa(BaseNet, CaptionGeneratorMixin, ZeroShotMixin):
         if normalize is True:
             image_features = F.normalize(image_features, dim=-1)
 
-        return image_features, image_tokens
+        return (image_features, image_tokens, moe_training_output)
 
     def _encode_text(self, text: torch.Tensor, normalize: bool = False) -> tuple[torch.Tensor, torch.Tensor]:
         text_tokens = self.text_encoder.forward_features(text)
@@ -273,7 +293,9 @@ class CoCa(BaseNet, CaptionGeneratorMixin, ZeroShotMixin):
         grid_sizes: Optional[torch.Tensor] = None,
         valid_mask: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
-        image_features, _ = self._encode_image(image, normalize=normalize, grid_sizes=grid_sizes, valid_mask=valid_mask)
+        image_features, _, _ = self._encode_image(
+            image, normalize=normalize, grid_sizes=grid_sizes, valid_mask=valid_mask
+        )
 
         return image_features
 
@@ -297,7 +319,7 @@ class CoCa(BaseNet, CaptionGeneratorMixin, ZeroShotMixin):
         grid_sizes: Optional[torch.Tensor] = None,
         valid_mask: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
-        _, image_tokens = self._encode_image(image, grid_sizes=grid_sizes, valid_mask=valid_mask)
+        _, image_tokens, _ = self._encode_image(image, grid_sizes=grid_sizes, valid_mask=valid_mask)
         _, text_tokens = self._encode_text(text)
         decoder_text_tokens = self.text_encoder.tokens_from_features(text_tokens)
 
@@ -327,7 +349,7 @@ class CoCa(BaseNet, CaptionGeneratorMixin, ZeroShotMixin):
         **kwargs: Any,
     ) -> torch.LongTensor | GenerateOutput:
         input_ids = self.prepare_generation_input_ids(image, input_ids, start_token_id)
-        _, image_tokens = self._encode_image(image, grid_sizes=grid_sizes, valid_mask=valid_mask)
+        _, image_tokens, _ = self._encode_image(image, grid_sizes=grid_sizes, valid_mask=valid_mask)
 
         def forward(input_ids: torch.LongTensor) -> torch.Tensor:
             current_image_tokens = image_tokens
@@ -366,9 +388,14 @@ class CoCa(BaseNet, CaptionGeneratorMixin, ZeroShotMixin):
         return_features: bool = False,
         grid_sizes: Optional[torch.Tensor] = None,
         valid_mask: Optional[torch.Tensor] = None,
-    ) -> torch.Tensor | dict[str, Optional[torch.Tensor]]:
-        image_features, image_tokens = self._encode_image(
-            image, normalize=True, grid_sizes=grid_sizes, valid_mask=valid_mask
+        return_moe_training_output: bool = False,
+    ) -> ModelOutputType | tuple[ModelOutputType, MoETrainingOutputType]:
+        image_features, image_tokens, moe_training_output = self._encode_image(
+            image,
+            normalize=True,
+            grid_sizes=grid_sizes,
+            valid_mask=valid_mask,
+            return_moe_training_output=return_moe_training_output,
         )
         text_features, text_tokens = self._encode_text(text, normalize=True)
         if return_features is True:
@@ -376,15 +403,20 @@ class CoCa(BaseNet, CaptionGeneratorMixin, ZeroShotMixin):
             decoder_features = self.text_decoder.forward_features_from_embeddings(decoder_text_tokens, image_tokens)
             logits = self.text_decoder.forward_head(decoder_features)
 
-            return {
+            output: ModelOutputType = {
                 "image_features": image_features,
                 "text_features": text_features,
                 "logits": logits,
                 "logit_scale": self.logit_scale.exp(),
                 "logit_bias": self.logit_bias,
             }
+        else:
+            output = self.forward_logits(image_features, text_features)
 
-        return self.forward_logits(image_features, text_features)
+        if moe_training_output is not None:
+            return (output, moe_training_output)
+
+        return output
 
     def adjust_context_length(self, new_context_length: int) -> None:
         self.text_encoder.adjust_context_length(new_context_length)
