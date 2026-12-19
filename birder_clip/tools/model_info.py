@@ -91,9 +91,7 @@ def main(args: argparse.Namespace) -> None:
         raise cli.ValidationError(f"--network {args.network} not supported, see list-models tool for available options")
 
     if args.tokenizer is None:
-        args.tokenizer = registry.get_default_tokenizer(args.network)
-    if args.tokenizer is None:
-        args.tokenizer = "simple_tokenizer"
+        args.tokenizer = lib.get_default_tokenizer(args.network)
 
     registered_config = registry.all_nets[args.network.lower()].config  # type: ignore[misc]
     net_type = registry.all_nets[args.network.lower()]

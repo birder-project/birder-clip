@@ -4,6 +4,7 @@ from typing import Optional
 
 import torch
 
+from birder_clip.tokenizers.base import TextMaskModeType
 from birder_clip.tokenizers.base import get_clean_fn
 from birder_clip.tokenizers.hf import load_hf_tokenizer
 from birder_clip.tokenizers.registry import register_tokenizer
@@ -30,6 +31,7 @@ class OpenVisionTokenizer:
         self.eos_token_id = eos_token_id
         self.cls_token_id = cls_token_id
         self.pad_token_id = pad_token_id
+        self.text_mask_mode: TextMaskModeType = "eos"  # Excludes the trailing CLS token
         self.num_special_tokens = 3
         self.tokenizer = load_hf_tokenizer(source, **kwargs)
 
@@ -55,10 +57,6 @@ class OpenVisionTokenizer:
             body_token_ids.append(token_id)
 
         return self.tokenizer.decode(body_token_ids, skip_special_tokens=True).strip()  # type: ignore[union-attr]
-
-    def caption_loss_mask(self, tokens: torch.Tensor) -> torch.Tensor:
-        targets = tokens[:, 1:]
-        return targets.ne(self.pad_token_id) & targets.ne(self.cls_token_id)
 
     def __call__(self, texts: str | list[str], context_length: Optional[int] = None) -> torch.LongTensor:
         if isinstance(texts, str):

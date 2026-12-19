@@ -2,17 +2,21 @@ import html
 import string
 from collections.abc import Callable
 from collections.abc import Iterable
+from typing import Literal
 from typing import Optional
 from typing import Protocol
 
 import ftfy
 import torch
 
+TextMaskModeType = Literal["pad", "eos"]
+
 
 class Tokenizer(Protocol):
     context_length: int
     num_special_tokens: int
     pad_token_id: int
+    text_mask_mode: TextMaskModeType
 
     @property
     def bos_token_id(self) -> Optional[int]: ...
@@ -50,6 +54,41 @@ def caption_token_ids(
         token_ids = token_ids[: token_ids.index(eos_token_id)]
 
     return token_ids
+
+
+def text_valid_mask(
+    text: torch.Tensor,
+    *,
+    mode: TextMaskModeType,
+    pad_token_id: Optional[int] = None,
+    eos_token_id: Optional[int] = None,
+) -> torch.Tensor:
+    """
+    Return a boolean mask with the same shape as the input text (batch_size, sequence_length)
+
+    In "pad" mode, positions whose token id differs from the pad id are True. This is ambiguous when a real
+    token shares the pad id (e.g., SimpleTokenizer uses id 0 for both "!" and padding).
+
+    In "eos" mode, positions through the first EOS are True. Rows without EOS (e.g., unfinished generation
+    prefixes) are valid in full. This mode assumes right-padded, EOS-terminated sequences with distinct BOS and EOS ids.
+    """
+
+    if mode == "pad":
+        if pad_token_id is None:
+            raise ValueError("Text mask mode 'pad' requires pad_token_id")
+
+        return text.ne(pad_token_id)
+
+    if mode == "eos":
+        if eos_token_id is None:
+            raise ValueError("Text mask mode 'eos' requires eos_token_id")
+
+        positions = torch.arange(text.size(1), device=text.device)
+        first_eos = torch.where(text == eos_token_id, positions, text.size(1)).amin(dim=1, keepdim=True)
+
+        return positions <= first_eos
+
+    raise ValueError(f"Unknown text mask mode '{mode}'")
 
 
 def basic_clean(text: str) -> str:

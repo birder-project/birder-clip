@@ -53,6 +53,28 @@ class TestTextNetworks(unittest.TestCase):
         self.assertTrue(attn_mask[0][0][0][0].item())
         self.assertFalse(attn_mask[0][0][0][-1].item())
 
+    def test_text_transformer_encoder_eos_text_mask_mode(self) -> None:
+        net = registry.text_encoder_factory(
+            "transformer_encoder_small",
+            config={"causal_mask": False, "pad_token_id": 0, "text_mask_mode": "eos", "eos_token_id": 9},
+            context_length=TEST_CONTEXT_LENGTH,
+        )
+
+        # A real token sharing the pad id remains valid
+        tokens = torch.tensor([[1, 0, 9, 0, 0, 0, 0, 0], [1, 0, 2, 3, 4, 5, 6, 7]])
+        attn_mask = net._pad_attention_mask(tokens)
+        expected = torch.tensor([[True, True, True, False, False, False, False, False], [True] * TEST_CONTEXT_LENGTH])
+        self.assertTrue(torch.equal(attn_mask[:, 0, 0], expected))
+
+        # A generation prefix without EOS is attended in full
+        net = registry.text_encoder_factory(
+            "transformer_encoder_small",
+            config={"class_token": True, "pad_token_id": 0, "text_mask_mode": "eos", "eos_token_id": 9},
+            context_length=TEST_CONTEXT_LENGTH,
+        )
+        attn_mask = net._pad_attention_mask(torch.tensor([[1, 0, 2]]))
+        self.assertTrue(attn_mask.all())
+
     def test_text_transformer_encoder_pool_types_forward(self) -> None:
         tokens = _text_tokens()
         for pool_type in ("first", "last", "eos"):
@@ -172,6 +194,27 @@ class TestTextNetworks(unittest.TestCase):
             changed_features = net.forward_contrastive_features(changed_text)
 
         self.assertFalse(torch.allclose(features[:, 0], changed_features[:, 0]))
+
+    def test_text_dual_mode_decoder_eos_text_mask_mode(self) -> None:
+        config = {"vocab_size": TEST_VOCAB_SIZE, "hidden_dim": 192, "num_heads": 3, "num_layers": 2, "eos_token_id": 9}
+        net = registry.text_decoder_factory(
+            "dual_mode_decoder", config={**config, "text_mask_mode": "eos"}, context_length=TEST_CONTEXT_LENGTH
+        )
+        pad_net = registry.text_decoder_factory("dual_mode_decoder", config=config, context_length=TEST_CONTEXT_LENGTH)
+        pad_net.load_state_dict(net.state_dict())
+        net.eval()
+        pad_net.eval()
+
+        # Padding after EOS is ignored, while the real token sharing the pad id is part of the caption
+        text = torch.tensor([[1, 0, 2, 9]])
+        padded_text = torch.tensor([[1, 0, 2, 9, 0, 0, 0, 0]])
+        with torch.inference_mode():
+            embedding = net.forward_contrastive(text)
+            padded_embedding = net.forward_contrastive(padded_text)
+            pad_mode_embedding = pad_net.forward_contrastive(text)
+
+        torch.testing.assert_close(embedding, padded_embedding)
+        self.assertFalse(torch.allclose(embedding, pad_mode_embedding))
 
     def test_text_dual_mode_decoder_image_valid_mask(self) -> None:
         net = registry.text_decoder_factory(

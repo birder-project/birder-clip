@@ -143,18 +143,13 @@ def predict(args: argparse.Namespace) -> None:
         inference_transform = inference_preset(args.size, model_info.rgb_stats, args.center_crop, args.simple_crop)
         inference_collate_fn = None
 
-    if args.tokenizer is not None:
-        tokenizer_name = args.tokenizer
-    else:
-        tokenizer_name = net.tokenizer_name
-
     if args.context_length is not None:
         context_length = args.context_length
     else:
         context_length = lib.get_context_length_from_signature(model_info.signature)
 
-    tokenizer = get_tokenizer(tokenizer_name, context_length=context_length)
-    logger.debug(f"Using tokenizer: {tokenizer_name}, context length={context_length}")
+    tokenizer = get_tokenizer(net.tokenizer_name, context_length=context_length)
+    logger.debug(f"Using tokenizer: {net.tokenizer_name}, context length={context_length}")
 
     class_to_idx = get_class_to_idx(args)
     logger.debug(f"Using {len(class_to_idx)} classes")

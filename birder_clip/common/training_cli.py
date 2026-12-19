@@ -60,7 +60,7 @@ def add_model_args(parser: argparse.ArgumentParser) -> None:
 def add_loss_args(parser: argparse.ArgumentParser) -> None:
     group = parser.add_argument_group("Loss parameters")
     group.add_argument(
-        "--loss", type=str, choices=["clip", "coca", "caption"], default="clip", help="loss function to use"
+        "--loss", type=str, choices=["clip", "siglip", "coca", "caption"], default="clip", help="loss function to use"
     )
     group.add_argument(
         "--coca-caption-loss-weight", type=float, default=1.0, help="weight assigned to CoCa caption loss"
@@ -116,7 +116,7 @@ def add_optimization_args(parser: argparse.ArgumentParser, default_batch_size: i
         "--grad-accum-cache-negatives",
         default=False,
         action="store_true",
-        help="cache features so CLIP loss uses all accumulated microbatches as negatives",
+        help="cache features so the CLIP or SigLIP loss uses all accumulated microbatches as negatives",
     )
 
 

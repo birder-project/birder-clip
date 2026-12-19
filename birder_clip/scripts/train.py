@@ -14,7 +14,7 @@ When --grad-accum-cache-negatives is used with --grad-accum-steps > 1,
 microbatch features are first cached without gradients.
 At each accumulation boundary the microbatches are replayed with gradients one at a time,
 replacing the current microbatch's cached features with fresh features and using the
-remaining cached features as additional CLIP negatives.
+remaining cached features as additional contrastive negatives.
 """
 
 # Reference license: MIT and Apache-2.0
@@ -70,6 +70,7 @@ from birder_clip.data.datasets.webdataset import prepare_wds_args
 from birder_clip.loss import CaptionLoss
 from birder_clip.loss import CLIPLoss
 from birder_clip.loss import CoCaLoss
+from birder_clip.loss import SigLIPLoss
 from birder_clip.model_registry import Task
 from birder_clip.model_registry import registry
 from birder_clip.net import CLIP
@@ -77,6 +78,7 @@ from birder_clip.net import CoCa
 from birder_clip.net import MaMMUT
 from birder_clip.net.base import CaptionGeneratorMixin
 from birder_clip.net.base import get_image_text_signature
+from birder_clip.tokenizers import Tokenizer
 from birder_clip.tokenizers import get_tokenizer
 
 logger = logging.getLogger(__name__)
@@ -127,6 +129,23 @@ def _image_text_fsdp_wrap_modules(net: torch.nn.Module, args: argparse.Namespace
     return wrap_modules
 
 
+def _check_text_mask(name: str, module: torch.nn.Module, tokenizer: Tokenizer) -> None:
+    if module.pad_token_id is not None and module.text_mask_mode == "eos":
+        if tokenizer.text_mask_mode != "eos":
+            raise ValueError(f"The {name} uses text_mask_mode='eos', but the tokenizer is not EOS terminated")
+        if module.eos_token_id != tokenizer.eos_token_id:
+            raise ValueError(
+                f"Tokenizer eos token id ({tokenizer.eos_token_id}) does not match {name} "
+                f"eos_token_id ({module.eos_token_id})"
+            )
+
+    elif tokenizer.pad_token_id != module.pad_token_id:
+        logger.warning(
+            f"Tokenizer pad token id ({tokenizer.pad_token_id}) does not match {name} "
+            f"pad_token_id ({module.pad_token_id})"
+        )
+
+
 def train(args: argparse.Namespace) -> None:
     #
     # Initialize
@@ -146,9 +165,7 @@ def train(args: argparse.Namespace) -> None:
     logger.debug(f"Using RGB stats: {rgb_stats}")
 
     if args.tokenizer is None:
-        args.tokenizer = registry.get_default_tokenizer(args.network)
-    if args.tokenizer is None:
-        args.tokenizer = "simple_tokenizer"
+        args.tokenizer = lib.get_default_tokenizer(args.network)
 
     if args.context_length is None:
         args.context_length = registry.get_default_context_length(args.network, tokenizer=args.tokenizer)
@@ -282,34 +299,31 @@ def train(args: argparse.Namespace) -> None:
 
             net.image_encoder = pretrained_image_encoder
 
-    if args.loss == "clip":
+    if args.loss in ("clip", "siglip"):
         assert isinstance(net, CLIP)
     elif args.loss == "coca":
         assert isinstance(net, (CoCa, MaMMUT))
     elif args.loss == "caption":
         assert isinstance(net, CaptionGeneratorMixin)
 
-    # Warn when the tokenizer pad id can affect text features and does not match the text encoder
+    if args.loss == "siglip" and net.logit_bias is None:
+        raise ValueError(
+            "--loss siglip requires a network with a logit bias, use --network siglip or set init_logit_bias "
+            "in --model-config"
+        )
+
+    # Check the text masking against the tokenizer layout where padding can affect text features
     if (
         net.text_encoder is not None
         and hasattr(net.text_encoder, "causal_mask") is True
         and hasattr(net.text_encoder, "class_token") is True
     ):
         if net.text_encoder.causal_mask is False or net.text_encoder.class_token is not None:
-            if tokenizer.pad_token_id != getattr(net.text_encoder, "pad_token_id", None):
-                logger.warning(
-                    f"Tokenizer pad token id ({tokenizer.pad_token_id}) does not match text encoder "
-                    f"pad_token_id ({net.text_encoder.pad_token_id})"
-                )
+            _check_text_mask("text encoder", net.text_encoder, tokenizer)
 
-    # Warn when the tokenizer pad id does not match the pad id the dual-mode decoder masks in its contrastive pass,
-    # a decoder pad_token_id of None disables the masking (OpenCLIP legacy semantics)
-    decoder_pad_token_id = getattr(net.text_decoder, "pad_token_id", None)
-    if isinstance(net, MaMMUT) and decoder_pad_token_id is not None and tokenizer.pad_token_id != decoder_pad_token_id:
-        logger.warning(
-            f"Tokenizer pad token id ({tokenizer.pad_token_id}) does not match text decoder "
-            f"pad_token_id ({decoder_pad_token_id})"
-        )
+    # A pad_token_id of None disables contrastive text masking (OpenCLIP legacy semantics)
+    if isinstance(net, MaMMUT) and getattr(net.text_decoder, "pad_token_id", None) is not None:
+        _check_text_mask("text decoder", net.text_decoder, tokenizer)
 
     if args.naflex is True:
         patch_size = net.image_encoder.stem_stride
@@ -327,6 +341,11 @@ def train(args: argparse.Namespace) -> None:
     if args.loss == "coca" and args.coca_contrastive_loss_weight == 0.0:
         assert isinstance(net, (CoCa, MaMMUT))
         net.freeze_contrastive()
+
+    # A logit bias cancels out of the softmax contrastive loss, only rounding noise would reach the optimizer
+    if args.loss in ("clip", "coca") and net.logit_bias is not None:
+        logger.warning("Freezing the logit bias, it cancels out of the softmax contrastive loss")
+        net.logit_bias.requires_grad_(False)
 
     if args.freeze_bn is True:
         net = training_utils.freeze_batchnorm2d(net)
@@ -599,6 +618,10 @@ def train(args: argparse.Namespace) -> None:
 
     # Training parameter groups
     custom_keys_weight_decay = training_utils.get_wd_custom_keys(args)
+
+    # Exclude the contrastive logit scale and bias from weight decay
+    custom_keys_weight_decay.extend([("logit_scale", 0.0), ("logit_bias", 0.0)])
+
     custom_layer_weight_decay = args.custom_layer_wd
     if args.transformer_embedding_decay is not None:
         custom_layer_weight_decay = {"token_embedding": args.transformer_embedding_decay}
@@ -618,16 +641,26 @@ def train(args: argparse.Namespace) -> None:
     # Loss criteria
     if args.loss == "clip":
         criterion = CLIPLoss()
+    elif args.loss == "siglip":
+        criterion = SigLIPLoss()
     elif args.loss == "coca":
         criterion = CoCaLoss(
             caption_loss_weight=args.coca_caption_loss_weight,
             clip_loss_weight=args.coca_contrastive_loss_weight,
+            text_mask_mode=tokenizer.text_mask_mode,
             pad_token_id=tokenizer.pad_token_id,
+            eos_token_id=tokenizer.eos_token_id,
             z_loss_weight=args.caption_z_loss_weight,
         )
+        caption_target_mask = criterion.caption_target_mask
     elif args.loss == "caption":
-        criterion = CaptionLoss(pad_token_id=tokenizer.pad_token_id, z_loss_weight=args.caption_z_loss_weight)
-        caption_loss_mask = tokenizer.caption_loss_mask  # type: ignore[attr-defined]
+        criterion = CaptionLoss(
+            text_mask_mode=tokenizer.text_mask_mode,
+            pad_token_id=tokenizer.pad_token_id,
+            eos_token_id=tokenizer.eos_token_id,
+            z_loss_weight=args.caption_z_loss_weight,
+        )
+        caption_target_mask = criterion.caption_target_mask
     else:
         raise ValueError("Unsupported loss")
 
@@ -825,6 +858,7 @@ def train(args: argparse.Namespace) -> None:
 
     val_loss_names = {
         "clip": ["contrastive_loss"],
+        "siglip": ["contrastive_loss"],
         "coca": ["contrastive_loss", "caption_loss"],
         "caption": ["caption_loss"],
     }[args.loss]
@@ -1024,11 +1058,7 @@ def train(args: argparse.Namespace) -> None:
                                 logit_bias=model_out["logit_bias"],
                             )
                         elif args.loss == "caption":
-                            losses = criterion(
-                                logits=model_out["logits"],
-                                texts=texts,
-                                target_mask=caption_loss_mask(texts),  # pylint: disable=possibly-used-before-assignment
-                            )
+                            losses = criterion(logits=model_out["logits"], texts=texts)
                         else:
                             losses = criterion(
                                 image_features=model_out["image_features"],
@@ -1043,6 +1073,7 @@ def train(args: argparse.Namespace) -> None:
                             moe_aux_loss = moe_training_output["auxiliary_loss"]
                             raw_loss = task_loss + moe_aux_loss
 
+                    # Gradient accumulation and DDP weight microbatches equally regardless of caption target count
                     loss = raw_loss / effective_accum_steps
                     if scaler is not None:
                         scaler.scale(loss).backward()
@@ -1182,10 +1213,9 @@ def train(args: argparse.Namespace) -> None:
 
                     # Count caption targets on the CPU tensor, before the transfer, to avoid a device sync
                     num_caption_targets = 0
-                    if args.loss == "caption":
-                        num_caption_targets = int(caption_loss_mask(texts).sum().item())
-                    elif args.loss == "coca":
-                        num_caption_targets = int(texts[:, 1:].ne(tokenizer.pad_token_id).sum().item())
+                    if args.loss in ("caption", "coca"):
+                        target_mask = caption_target_mask(texts)  # pylint: disable=possibly-used-before-assignment
+                        num_caption_targets = int(target_mask.sum().item())
 
                     images = images.to(device, dtype=model_dtype, non_blocking=True)
                     texts = texts.to(device, non_blocking=True)
@@ -1202,11 +1232,7 @@ def train(args: argparse.Namespace) -> None:
                                 logit_bias=model_out["logit_bias"],
                             )
                         elif args.loss == "caption":
-                            losses = criterion(
-                                logits=model_out["logits"],
-                                texts=texts,
-                                target_mask=caption_loss_mask(texts),
-                            )
+                            losses = criterion(logits=model_out["logits"], texts=texts)
                         else:
                             losses = criterion(
                                 image_features=model_out["image_features"],
@@ -1440,8 +1466,8 @@ def validate_args(args: argparse.Namespace) -> None:
 
     if args.grad_accum_cache_negatives is True and args.grad_accum_steps == 1:
         raise cli.ValidationError("--grad-accum-cache-negatives requires --grad-accum-steps greater than 1")
-    if args.grad_accum_cache_negatives is True and args.loss != "clip":
-        raise cli.ValidationError("--grad-accum-cache-negatives is only supported with --loss clip")
+    if args.grad_accum_cache_negatives is True and args.loss not in ("clip", "siglip"):
+        raise cli.ValidationError("--grad-accum-cache-negatives is only supported with --loss clip or --loss siglip")
 
     if args.coca_caption_loss_weight <= 0.0:
         raise cli.ValidationError("--coca-caption-loss-weight must be greater than 0")

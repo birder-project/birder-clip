@@ -67,10 +67,17 @@ Run zero-shot classification on a directory of images:
 python -m birder_clip.scripts.zero_shot -n laion_clip_vit_l14 --classes eagle hawk falcon --template-set default --gpu data/images
 ```
 
+Generate captions for a directory of images (written as an `image_path,caption` CSV, usable as training data):
+
+```sh
+python -m birder_clip.scripts.caption -n laion_mammut_vit_l14_openclip_legacy --gpu data/images
+```
+
 For detailed options, run:
 
 ```sh
 python -m birder_clip.scripts.zero_shot --help
+python -m birder_clip.scripts.caption --help
 python -m birder_clip.tools --help
 ```
 

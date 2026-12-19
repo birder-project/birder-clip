@@ -191,6 +191,8 @@ class CaptionGeneratorMixin:
         input_ids: Optional[torch.LongTensor] = None,
         start_token_id: Optional[int] = None,
         generation_config: Optional[GenerationConfig] = None,
+        grid_sizes: Optional[torch.Tensor] = None,
+        valid_mask: Optional[torch.Tensor] = None,
         **kwargs: Any,
     ) -> torch.LongTensor | GenerateOutput:
         raise NotImplementedError

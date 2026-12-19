@@ -1,6 +1,7 @@
 import copy
 import json
 import logging
+import math
 import unittest
 from typing import Any
 
@@ -126,6 +127,7 @@ class TestMoE(unittest.TestCase):
                 "network": "dual_mode_decoder",
                 "config": {
                     "vocab_size": TEST_VOCAB_SIZE,
+                    "eos_token_id": TEST_EOS_TOKEN_ID,
                     "hidden_dim": TEST_EMBED_DIM,
                     "num_heads": 6,
                     "num_layers": 2,
@@ -312,6 +314,39 @@ class TestCLIP(unittest.TestCase):
             f"buffer '{name}': {buffer.device}" for name, buffer in meta_net.named_buffers() if buffer.is_meta is False
         )
         self.assertListEqual(non_meta_tensors, [])
+
+    def test_logit_init(self) -> None:
+        config = {
+            "image": {
+                "network": "vit_s16",
+                "input_channels": DEFAULT_NUM_CHANNELS,
+                "size": TEST_IMAGE_SIZE,
+            },
+            "text": {
+                "network": "transformer_encoder_small",
+                "config": {
+                    "vocab_size": TEST_VOCAB_SIZE,
+                    "eos_token_id": TEST_EOS_TOKEN_ID,
+                },
+                "context_length": TEST_CONTEXT_LENGTH,
+            },
+            "embed_dim": TEST_EMBED_DIM,
+            "tokenizer": "simple_tokenizer",
+        }
+
+        n = registry.net_factory("clip", config=config)
+        torch.testing.assert_close(n.logit_scale, torch.tensor([math.log(1 / 0.07)]))
+        self.assertIsNone(n.logit_bias)
+
+        # SigLIP initialization
+        n = registry.net_factory("siglip", config=config)
+        torch.testing.assert_close(n.logit_scale, torch.tensor([math.log(10.0)]))
+        torch.testing.assert_close(n.logit_bias, torch.tensor([-10.0]))
+
+        # An explicit initialization overrides the default
+        n = registry.net_factory("siglip", config={**config, "init_logit_scale": 0.0, "init_logit_bias": 0.0})
+        torch.testing.assert_close(n.logit_scale, torch.tensor([0.0]))
+        torch.testing.assert_close(n.logit_bias, torch.tensor([0.0]))
 
     @parameterized.expand(CLIP_TEST_CASES)  # type: ignore[untyped-decorator]
     @unittest.skipUnless(env_bool("SLOW_TESTS"), "Avoid slow tests")
@@ -657,6 +692,55 @@ class TestCoCa(unittest.TestCase):
 
         self.assertFalse(n.logit_scale.requires_grad)
 
+    def test_text_mask_mode(self) -> None:
+        config: dict[str, Any] = {
+            "image": {
+                "network": "vit_s16",
+                "input_channels": DEFAULT_NUM_CHANNELS,
+                "size": TEST_IMAGE_SIZE,
+            },
+            "text": {
+                "network": "transformer_encoder_small",
+                "config": {
+                    "vocab_size": TEST_VOCAB_SIZE,
+                    "eos_token_id": TEST_EOS_TOKEN_ID,
+                    "class_token": True,
+                    "norm_after_pool": True,
+                    "pad_token_id": 0,
+                },
+                "context_length": TEST_CONTEXT_LENGTH,
+            },
+            "decoder": {
+                "network": "conditioned_decoder",
+                "config": {
+                    "num_heads": 6,
+                    "num_layers": 2,
+                },
+                "context_length": TEST_CONTEXT_LENGTH,
+            },
+            "visual_pool": {
+                "num_heads": 6,
+                "latent_len": 8,
+            },
+            "embed_dim": TEST_EMBED_DIM,
+            "tokenizer": "simple_tokenizer",
+        }
+        n = registry.net_factory("coca", config=config)
+        self.assertEqual(n.text_encoder.text_mask_mode, "eos")  # type: ignore[union-attr]
+
+        # The default survives reconstruction from the model config
+        n = registry.net_factory("coca", config=n.config)
+        self.assertEqual(n.text_encoder.text_mask_mode, "eos")  # type: ignore[union-attr]
+
+        # Legacy semantics, the legacy attention mask compares against the pad id
+        n = registry.net_factory("openclip_legacy_coca", config=config)
+        self.assertEqual(n.text_encoder.text_mask_mode, "pad")  # type: ignore[union-attr]
+
+        # An explicit mode overrides the default
+        config["text"]["config"]["text_mask_mode"] = "pad"
+        n = registry.net_factory("coca", config=config)
+        self.assertEqual(n.text_encoder.text_mask_mode, "pad")  # type: ignore[union-attr]
+
     @parameterized.expand(COCA_TEST_CASES)  # type: ignore[untyped-decorator]
     @unittest.skipUnless(env_bool("SLOW_TESTS"), "Avoid slow tests")
     def test_generate(self, image_encoder: str, text_encoder: str, text_config: dict[str, Any]) -> None:
@@ -908,6 +992,7 @@ class TestMaMMUT(unittest.TestCase):
                     "network": "dual_mode_decoder",
                     "config": {
                         "vocab_size": TEST_VOCAB_SIZE,
+                        "eos_token_id": TEST_EOS_TOKEN_ID,
                         "hidden_dim": TEST_EMBED_DIM,
                         "num_heads": 6,
                         "num_layers": 2,
@@ -1017,6 +1102,7 @@ class TestMaMMUT(unittest.TestCase):
                         "network": "dual_mode_decoder",
                         "config": {
                             "vocab_size": TEST_VOCAB_SIZE,
+                            "eos_token_id": TEST_EOS_TOKEN_ID,
                             "hidden_dim": TEST_EMBED_DIM,
                             "num_heads": 6,
                             "num_layers": 2,
@@ -1052,6 +1138,7 @@ class TestMaMMUT(unittest.TestCase):
                     "network": "dual_mode_decoder",
                     "config": {
                         "vocab_size": TEST_VOCAB_SIZE,
+                        "eos_token_id": TEST_EOS_TOKEN_ID,
                         "hidden_dim": TEST_EMBED_DIM,
                         "num_heads": 6,
                         "num_layers": 2,
@@ -1102,6 +1189,7 @@ class TestMaMMUT(unittest.TestCase):
                     "network": "dual_mode_decoder",
                     "config": {
                         "vocab_size": TEST_VOCAB_SIZE,
+                        "eos_token_id": TEST_EOS_TOKEN_ID,
                         "hidden_dim": TEST_EMBED_DIM,
                         "num_heads": 6,
                         "num_layers": 2,
@@ -1127,6 +1215,38 @@ class TestMaMMUT(unittest.TestCase):
 
         self.assertFalse(n.logit_scale.requires_grad)
 
+    def test_text_mask_mode(self) -> None:
+        config = {
+            "image": {
+                "network": "vit_s16",
+                "input_channels": DEFAULT_NUM_CHANNELS,
+                "size": TEST_IMAGE_SIZE,
+            },
+            "decoder": {
+                "network": "dual_mode_decoder",
+                "config": {
+                    "vocab_size": TEST_VOCAB_SIZE,
+                    "eos_token_id": TEST_EOS_TOKEN_ID,
+                    "hidden_dim": TEST_EMBED_DIM,
+                    "num_heads": 6,
+                    "num_layers": 2,
+                },
+                "context_length": TEST_CONTEXT_LENGTH,
+            },
+            "embed_dim": TEST_EMBED_DIM,
+            "tokenizer": "simple_tokenizer",
+        }
+        n = registry.net_factory("mammut", config=config)
+        self.assertEqual(n.text_decoder.text_mask_mode, "eos")  # type: ignore[union-attr]
+
+        # The default survives reconstruction from the model config
+        n = registry.net_factory("mammut", config=n.config)
+        self.assertEqual(n.text_decoder.text_mask_mode, "eos")  # type: ignore[union-attr]
+
+        # Legacy semantics, no text masking
+        n = registry.net_factory("openclip_legacy_mammut", config=config)
+        self.assertIsNone(n.text_decoder._valid_mask(_text_tokens(3)))  # type: ignore[union-attr]
+
     @parameterized.expand(MAMMUT_TEST_CASES)  # type: ignore[untyped-decorator]
     @unittest.skipUnless(env_bool("SLOW_TESTS"), "Avoid slow tests")
     def test_generate(self, image_encoder: str) -> None:
@@ -1143,6 +1263,7 @@ class TestMaMMUT(unittest.TestCase):
                     "network": "dual_mode_decoder",
                     "config": {
                         "vocab_size": TEST_VOCAB_SIZE,
+                        "eos_token_id": TEST_EOS_TOKEN_ID,
                         "hidden_dim": TEST_EMBED_DIM,
                         "num_heads": 6,
                         "num_layers": 2,
@@ -1192,6 +1313,7 @@ class TestMaMMUT(unittest.TestCase):
                     "network": "dual_mode_decoder",
                     "config": {
                         "vocab_size": TEST_VOCAB_SIZE,
+                        "eos_token_id": TEST_EOS_TOKEN_ID,
                         "hidden_dim": TEST_EMBED_DIM,
                         "num_heads": 6,
                         "num_layers": 2,
@@ -1231,6 +1353,7 @@ class TestMaMMUT(unittest.TestCase):
                     "network": "dual_mode_decoder",
                     "config": {
                         "vocab_size": TEST_VOCAB_SIZE,
+                        "eos_token_id": TEST_EOS_TOKEN_ID,
                         "hidden_dim": TEST_EMBED_DIM,
                         "num_heads": 6,
                         "num_layers": 2,
@@ -1281,6 +1404,7 @@ class TestMaMMUT(unittest.TestCase):
                     "network": "dual_mode_decoder",
                     "config": {
                         "vocab_size": TEST_VOCAB_SIZE,
+                        "eos_token_id": TEST_EOS_TOKEN_ID,
                         "hidden_dim": TEST_EMBED_DIM,
                         "num_heads": 6,
                         "num_layers": 2,

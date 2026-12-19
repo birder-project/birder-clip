@@ -25,11 +25,29 @@ The most attractive API would be to construct the model with a tokenizer and
 automatically inject `eos_token_id`, `pad_token_id`, and similar tokenizer
 metadata. That would keep model and tokenizer config aligned.
 
-However, token-id padding masks are not always safe. Some tokenizers use the same
-id for padding and EOS. SigLIP v1 is one example: `PAD == EOS`. If we set
-`pad_token_id` for such a tokenizer and build masks with `text != pad_token_id`,
-we also mask real EOS tokens. In those cases, the correct token-id-only model
-setting is `pad_token_id=None`.
+However, token-id padding masks (`text != pad_token_id`) are not always safe. Some
+tokenizers use the same id for padding and EOS (SigLIP v1 and MetaCLIP v1: `PAD == EOS`),
+so such a mask also hides the real EOS. Others pad with a real vocabulary token:
+`SimpleTokenizer` pads with id 0, which is also the `!` token.
+
+### Text Mask Modes
+
+Text components that mask padding (`TransformerEncoder`, `DualModeTextDecoder`) and the
+caption losses select how padding is located with `text_mask_mode`:
+
+- `"pad"`: compare against `pad_token_id`, the generic default
+- `"eos"`: every position through the first EOS is valid, a row without EOS (e.g., an
+  unfinished generation prefix) is all valid. Requires right padded, EOS terminated text
+  with distinct BOS and EOS ids.
+
+`pad_token_id=None` disables masking in either mode (OpenCLIP legacy semantics).
+
+CoCa and MaMMUT default their text component to `"eos"`, while the legacy CoCa registrations
+declare `"pad"`, which is what their legacy attention mask compares against. Tokenizers declare the layout they
+produce with their own `text_mask_mode`: `SimpleTokenizer`, OpenVision and the registered HF
+tokenizers declare `"eos"`, generic `hf:` tokenizers declare `"pad"` unless opted in. The
+caption losses follow the tokenizer declaration, and `train.py` rejects an `"eos"` model
+component whose tokenizer is not `"eos"` or whose `eos_token_id` differs.
 
 ### Current Design
 
@@ -41,7 +59,8 @@ rule at the right layer: the issue is not specific to CoCa, it is a property of 
 text encoder that appends and pools a class token after a padded sequence.
 
 Known configs whose tokenizer uses a reliable padding id should set
-`pad_token_id` explicitly. Generic configs should not guess.
+`pad_token_id` explicitly. Generic configs should not guess. With `text_mask_mode="eos"`
+(the CoCa default) the `pad_token_id` value only enables masking, padding is located by EOS.
 
 ### OpenVision v1 Compatibility
 

@@ -7,6 +7,7 @@ from birder_clip.tokenizers import get_tokenizer
 from birder_clip.tokenizers import list_tokenizers
 from birder_clip.tokenizers import register_tokenizer
 from birder_clip.tokenizers import simple_tokenizer
+from birder_clip.tokenizers.base import text_valid_mask
 from birder_clip.tokenizers.registry import exists
 from birder_clip.tokenizers.registry import get_tokenizer_info
 
@@ -93,3 +94,24 @@ class TestSimpleTokenizer(unittest.TestCase):
         tokens = tokenizer("a photo of a bird", context_length=4)
         expected = torch.tensor([[tokenizer.sot_token_id, 320, 1125, tokenizer.eot_token_id]], dtype=torch.long)
         self.assertTrue(torch.equal(tokens, expected))
+
+
+class TestTextValidMask(unittest.TestCase):
+    def test_simple_tokenizer_pad_collision(self) -> None:
+        tokenizer = simple_tokenizer.SimpleTokenizer(context_length=6)
+
+        # The "!" in "!/" shares the pad id
+        text = tokenizer("!/")
+        pad_mask = text_valid_mask(text, mode="pad", pad_token_id=tokenizer.pad_token_id)
+        eos_mask = text_valid_mask(text, mode=tokenizer.text_mask_mode, eos_token_id=tokenizer.eos_token_id)
+
+        self.assertTrue(torch.equal(pad_mask, torch.tensor([[True, False, True, True, False, False]])))
+        self.assertTrue(torch.equal(eos_mask, torch.tensor([[True, True, True, True, False, False]])))
+
+    def test_eos_mode(self) -> None:
+        # Only positions after the first EOS are invalid
+        text = torch.tensor([[1, 5, 9, 9, 9], [1, 5, 6, 7, 8]])
+        mask = text_valid_mask(text, mode="eos", pad_token_id=9, eos_token_id=9)
+
+        expected = torch.tensor([[True, True, True, False, False], [True, True, True, True, True]])
+        self.assertTrue(torch.equal(mask, expected))

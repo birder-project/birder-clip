@@ -58,6 +58,7 @@
     "setuptools",
     "shardshuffle",
     "siglip",
+    "softplus",
     "suptitle",
     "swiglu",
     "swin",

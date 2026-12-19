@@ -16,6 +16,7 @@ from typing import Optional
 import regex as re
 import torch
 
+from birder_clip.tokenizers.base import TextMaskModeType
 from birder_clip.tokenizers.base import caption_token_ids
 from birder_clip.tokenizers.base import get_clean_fn
 from birder_clip.tokenizers.registry import register_tokenizer
@@ -96,6 +97,7 @@ class SimpleTokenizer:
         self.sot_token_id = self.encoder["<start_of_text>"]
         self.eot_token_id = self.encoder["<end_of_text>"]
         self.pad_token_id = 0  # NOTE: Not configurable
+        self.text_mask_mode: TextMaskModeType = "eos"  # The pad id is also a valid token
 
     def _load_merges(self, bpe_path: Optional[str | Path]) -> list[tuple[str, str]]:
         if bpe_path is None:

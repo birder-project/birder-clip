@@ -282,9 +282,7 @@ def main(args: argparse.Namespace) -> None:
         raise cli.ValidationError(f"--network {args.network} not supported, see list-models tool for available options")
 
     if args.tokenizer is None:
-        args.tokenizer = registry.get_default_tokenizer(args.network)
-    if args.tokenizer is None:
-        args.tokenizer = "simple_tokenizer"
+        args.tokenizer = lib.get_default_tokenizer(args.network)
 
     registered_config = registry.all_nets[args.network.lower()].config  # type: ignore[misc]
     net_type = registry.all_nets[args.network.lower()]
@@ -489,11 +487,10 @@ def main(args: argparse.Namespace) -> None:
         class_to_idx = None
         if args.image_classifier is True:
             class_to_idx = get_class_to_idx(args)
-            tokenizer_name = args.tokenizer if args.tokenizer is not None else net.tokenizer_name
             context_length = lib.get_context_length_from_signature(model_info.signature)
             set_image_encoder_classification_head(
                 net,
-                tokenizer_name,
+                net.tokenizer_name,
                 list(class_to_idx.keys()),
                 get_templates(args),
                 context_length,

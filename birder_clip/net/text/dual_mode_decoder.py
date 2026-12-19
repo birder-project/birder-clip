@@ -28,6 +28,8 @@ from birder_clip.net.text.base import DualModeTextDecoderBaseNet
 from birder_clip.net.text.base import adjust_position_embedding
 from birder_clip.net.text.conditioned_decoder import CrossAttentionBlock
 from birder_clip.net.text.encoder import EncoderBlock
+from birder_clip.tokenizers.base import TextMaskModeType
+from birder_clip.tokenizers.base import text_valid_mask
 
 logger = logging.getLogger(__name__)
 
@@ -225,7 +227,9 @@ class DualModeTextDecoder(DualModeTextDecoderBaseNet):
         attention_dropout: float = self.config.get("attention_dropout", 0.0)
         drop_path_rate: float = self.config.get("drop_path_rate", 0.0)
         cross_attn_ratio: int = self.config.get("cross_attn_ratio", 2)
+        text_mask_mode: TextMaskModeType = self.config.get("text_mask_mode", "pad")
         pad_token_id: Optional[int] = self.config.get("pad_token_id", 0)
+        eos_token_id: Optional[int] = self.config.get("eos_token_id", 49407)
         norm_layer_type: str = self.config.get("norm_layer_type", "LayerNorm")
         norm_layer_eps: float = self.config.get("norm_layer_eps", 1e-5)
         act_layer_type: str = self.config.get("act_layer_type", "gelu")
@@ -235,6 +239,16 @@ class DualModeTextDecoder(DualModeTextDecoderBaseNet):
 
         if cross_attn_ratio < 1 or cross_attn_ratio > num_layers:
             raise ValueError(f"cross_attn_ratio must be in range of [1, {num_layers}], got {cross_attn_ratio}")
+        if text_mask_mode not in ("pad", "eos"):
+            raise ValueError(f"Unknown text_mask_mode '{text_mask_mode}'")
+        if (
+            text_mask_mode == "eos"
+            and pad_token_id is not None
+            and (eos_token_id is None or not 0 <= eos_token_id < vocab_size)
+        ):
+            raise ValueError(
+                f"text_mask_mode='eos' requires eos_token_id in range of [0, {vocab_size}), got {eos_token_id}"
+            )
 
         if norm_layer_type == "LayerNorm":
             norm_layer = nn.LayerNorm
@@ -250,7 +264,9 @@ class DualModeTextDecoder(DualModeTextDecoderBaseNet):
         self.num_heads = num_heads
         self.num_layers = num_layers
         self.kv_dim = kv_dim
+        self.text_mask_mode = text_mask_mode
         self.pad_token_id = pad_token_id
+        self.eos_token_id = eos_token_id
 
         self.token_embedding = nn.Embedding(vocab_size, hidden_dim)
         self.pos_embedding = nn.Parameter(torch.empty(1, self.context_length, hidden_dim))
@@ -333,7 +349,9 @@ class DualModeTextDecoder(DualModeTextDecoderBaseNet):
         if self.pad_token_id is None:
             return None
 
-        return text.ne(self.pad_token_id)
+        return text_valid_mask(
+            text, mode=self.text_mask_mode, pad_token_id=self.pad_token_id, eos_token_id=self.eos_token_id
+        )
 
     def forward_contrastive_features(self, text: torch.Tensor) -> torch.Tensor:
         valid_mask = self._valid_mask(text)

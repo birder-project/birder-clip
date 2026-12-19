@@ -16,6 +16,7 @@ import torch
 
 from birder_clip.loss.caption import CaptionLoss
 from birder_clip.loss.contrastive import CLIPLoss
+from birder_clip.tokenizers.base import TextMaskModeType
 
 
 class CoCaLoss(torch.nn.Module):
@@ -30,15 +31,24 @@ class CoCaLoss(torch.nn.Module):
         self,
         caption_loss_weight: float = 1.0,
         clip_loss_weight: float = 1.0,
-        pad_token_id: int = 0,
+        text_mask_mode: TextMaskModeType = "pad",
+        pad_token_id: Optional[int] = 0,
+        eos_token_id: Optional[int] = None,
         z_loss_weight: float = 0.0,
     ) -> None:
         super().__init__()
         self.clip_loss_weight = clip_loss_weight
         self.clip_loss = CLIPLoss()
         self.caption_loss = CaptionLoss(
-            caption_loss_weight=caption_loss_weight, pad_token_id=pad_token_id, z_loss_weight=z_loss_weight
+            caption_loss_weight=caption_loss_weight,
+            text_mask_mode=text_mask_mode,
+            pad_token_id=pad_token_id,
+            eos_token_id=eos_token_id,
+            z_loss_weight=z_loss_weight,
         )
+
+    def caption_target_mask(self, texts: torch.Tensor) -> torch.Tensor:
+        return self.caption_loss.caption_target_mask(texts)
 
     def forward(
         self,

@@ -31,6 +31,8 @@ class CLIP(BaseNet, ZeroShotMixin):
         image_config: dict[str, Any] = self.config["image"]
         text_config: dict[str, Any] = self.config["text"]
         embed_dim: int = self.config["embed_dim"]
+        init_logit_scale: float = self.config.get("init_logit_scale", math.log(1 / 0.07))
+        init_logit_bias: Optional[float] = self.config.get("init_logit_bias", None)
         tokenizer_name: str = self.config["tokenizer"]
 
         image_encoder: ImageEncoder = birder_registry.net_factory(
@@ -50,9 +52,9 @@ class CLIP(BaseNet, ZeroShotMixin):
 
         self.image_encoder = image_encoder
         self.text_encoder = text_encoder
-        self.logit_scale = nn.Parameter(torch.ones(1) * math.log(1 / 0.07))
-        if "init_logit_bias" in self.config:
-            self.logit_bias = nn.Parameter(torch.ones(1) * self.config["init_logit_bias"])
+        self.logit_scale = nn.Parameter(torch.ones(1) * init_logit_scale)
+        if init_logit_bias is not None:
+            self.logit_bias = nn.Parameter(torch.ones(1) * init_logit_bias)
         else:
             self.logit_bias = None
 
@@ -136,11 +138,16 @@ class CLIP(BaseNet, ZeroShotMixin):
 
         text_features = self.encode_text(text, normalize=True)
         if return_features is True:
+            logit_bias = None
+            if self.logit_bias is not None:
+                # DDP with find_unused_parameters misses parameters returned as is, so return a view
+                logit_bias = self.logit_bias.view_as(self.logit_bias)
+
             output: ModelOutputType = {
                 "image_features": image_features,
                 "text_features": text_features,
                 "logit_scale": self.logit_scale.exp(),
-                "logit_bias": self.logit_bias,
+                "logit_bias": logit_bias,
             }
         else:
             output = self.forward_logits(image_features, text_features)
@@ -152,6 +159,11 @@ class CLIP(BaseNet, ZeroShotMixin):
 
 
 registry.register_model_config("clip", CLIP, config={})
+registry.register_model_config(
+    "siglip",
+    CLIP,
+    config={"init_logit_scale": math.log(10.0), "init_logit_bias": -10.0},
+)
 
 # OpenAI CLIP - https://arxiv.org/abs/2103.00020
 registry.register_model_config(
@@ -432,6 +444,7 @@ registry.register_model_config(
         },
         "embed_dim": 768,
         "tokenizer": "siglip_t5",
+        "init_logit_scale": math.log(10.0),
         "init_logit_bias": -10.0,
     },
 )
@@ -464,6 +477,7 @@ registry.register_model_config(
         },
         "embed_dim": 1024,
         "tokenizer": "siglip2_gemma",
+        "init_logit_scale": math.log(10.0),
         "init_logit_bias": -10.0,
     },
 )
@@ -495,6 +509,7 @@ registry.register_model_config(
         },
         "embed_dim": 1152,
         "tokenizer": "siglip2_gemma",
+        "init_logit_scale": math.log(10.0),
         "init_logit_bias": -10.0,
     },
 )

@@ -26,6 +26,8 @@ from torchvision.ops import StochasticDepth
 from birder_clip.model_registry import registry
 from birder_clip.net.text.base import TextEncoderBaseNet
 from birder_clip.net.text.base import adjust_position_embedding
+from birder_clip.tokenizers.base import TextMaskModeType
+from birder_clip.tokenizers.base import text_valid_mask
 
 logger = logging.getLogger(__name__)
 
@@ -291,6 +293,7 @@ class TransformerEncoder(TextEncoderBaseNet):
         norm_after_pool: bool = self.config.get("norm_after_pool", False)
         pool_type: Literal["first", "last", "eos"] = self.config.get("pool_type", "eos")
         proj_bias: bool = self.config.get("proj_bias", False)
+        text_mask_mode: TextMaskModeType = self.config.get("text_mask_mode", "pad")
         pad_token_id: Optional[int] = self.config.get("pad_token_id", None)
         eos_token_id: Optional[int] = self.config.get("eos_token_id", 49407)
         norm_layer_type: str = self.config.get("norm_layer_type", "LayerNorm")
@@ -305,6 +308,16 @@ class TransformerEncoder(TextEncoderBaseNet):
             raise ValueError(f"Unknown pool_type '{pool_type}'")
         if class_token is True and pad_token_id is None:
             raise ValueError("class_token=True requires pad_token_id")
+        if text_mask_mode not in ("pad", "eos"):
+            raise ValueError(f"Unknown text_mask_mode '{text_mask_mode}'")
+        if (
+            text_mask_mode == "eos"
+            and pad_token_id is not None
+            and (eos_token_id is None or not 0 <= eos_token_id < vocab_size)
+        ):
+            raise ValueError(
+                f"text_mask_mode='eos' requires eos_token_id in range of [0, {vocab_size}), got {eos_token_id}"
+            )
 
         if norm_layer_type == "LayerNorm":
             norm_layer = nn.LayerNorm
@@ -322,6 +335,7 @@ class TransformerEncoder(TextEncoderBaseNet):
         self.causal_mask = causal_mask
         self.pos_embed_special_tokens = pos_embed_special_tokens
         self.pool_type = pool_type
+        self.text_mask_mode = text_mask_mode
         self.pad_token_id = pad_token_id
         self.eos_token_id = eos_token_id
         self.token_embedding = nn.Embedding(vocab_size, hidden_dim)
@@ -424,7 +438,9 @@ class TransformerEncoder(TextEncoderBaseNet):
         if self.pad_token_id is None or (self.causal_mask is True and self.class_token is None):
             return None
 
-        mask = token_ids.ne(self.pad_token_id)
+        mask = text_valid_mask(
+            token_ids, mode=self.text_mask_mode, pad_token_id=self.pad_token_id, eos_token_id=self.eos_token_id
+        )
         if self.class_token is not None:
             class_token_mask = mask.new_ones(mask.size(0), 1)
             mask = torch.concat([mask, class_token_mask], dim=1)

@@ -111,6 +111,8 @@ class CoCa(BaseNet, CaptionGeneratorMixin, ZeroShotMixin):
         visual_pool_config: dict[str, Any] = self.config.get("visual_pool", {})
         visual_pool_mode: Literal["single", "cascade"] = self.config.get("visual_pool_mode", "single")
         embed_dim: int = self.config["embed_dim"]
+        init_logit_scale: float = self.config.get("init_logit_scale", math.log(1 / 0.07))
+        init_logit_bias: Optional[float] = self.config.get("init_logit_bias", None)
         tokenizer_name: str = self.config["tokenizer"]
 
         image_encoder: ImageEncoder = birder_registry.net_factory(
@@ -121,9 +123,13 @@ class CoCa(BaseNet, CaptionGeneratorMixin, ZeroShotMixin):
             size=image_config.get("size", None),
         )
         image_encoder.strip_for_forward_features()
+        text_model_config = {
+            "text_mask_mode": "eos",
+            **text_config.get("config", {}),
+        }
         text_encoder = registry.text_encoder_factory(
             text_config["network"],
-            config=text_config.get("config", None),
+            config=text_model_config,
             context_length=text_config.get("context_length", None),
         )
         assert isinstance(text_encoder, TextEncoderBaseNet)
@@ -188,9 +194,9 @@ class CoCa(BaseNet, CaptionGeneratorMixin, ZeroShotMixin):
         self.visual_projection = visual_projection
         self.text_encoder = text_encoder
         self.text_decoder = text_decoder
-        self.logit_scale = nn.Parameter(torch.ones(1) * math.log(1 / 0.07))
-        if "init_logit_bias" in self.config:
-            self.logit_bias = nn.Parameter(torch.ones(1) * self.config["init_logit_bias"])
+        self.logit_scale = nn.Parameter(torch.ones(1) * init_logit_scale)
+        if init_logit_bias is not None:
+            self.logit_bias = nn.Parameter(torch.ones(1) * init_logit_bias)
         else:
             self.logit_bias = None
 
@@ -403,12 +409,17 @@ class CoCa(BaseNet, CaptionGeneratorMixin, ZeroShotMixin):
             decoder_features = self.text_decoder.forward_features_from_embeddings(decoder_text_tokens, image_tokens)
             logits = self.text_decoder.forward_head(decoder_features)
 
+            logit_bias = None
+            if self.logit_bias is not None:
+                # DDP with find_unused_parameters misses parameters returned as is, so return a view
+                logit_bias = self.logit_bias.view_as(self.logit_bias)
+
             output: ModelOutputType = {
                 "image_features": image_features,
                 "text_features": text_features,
                 "logits": logits,
                 "logit_scale": self.logit_scale.exp(),
-                "logit_bias": self.logit_bias,
+                "logit_bias": logit_bias,
             }
         else:
             output = self.forward_logits(image_features, text_features)
@@ -516,6 +527,7 @@ registry.register_model_config(
             "config": {
                 "class_token": True,
                 "norm_after_pool": True,
+                "text_mask_mode": "pad",  # The legacy attention mask compares against pad_token_id
                 "pool_type": "last",
             },
         },
@@ -643,6 +655,7 @@ registry.register_model_config(
                 "output_dim": 512,
                 "class_token": True,
                 "norm_after_pool": True,
+                "text_mask_mode": "pad",  # The legacy attention mask compares against pad_token_id
                 "pad_token_id": 0,
                 "pool_type": "last",
             },
@@ -678,6 +691,7 @@ registry.register_model_config(
                 "output_dim": 768,
                 "class_token": True,
                 "norm_after_pool": True,
+                "text_mask_mode": "pad",  # The legacy attention mask compares against pad_token_id
                 "pad_token_id": 0,
                 "pool_type": "last",
             },

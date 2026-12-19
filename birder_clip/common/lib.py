@@ -38,6 +38,15 @@ def get_reserved_model_config_keys(config: Optional[dict[str, Any]]) -> list[str
     return sorted(MODEL_CONFIG_RESERVED_KEYS.intersection(config.keys()))
 
 
+def get_default_tokenizer(network: str) -> str:
+    if registry.exists(network) is True:
+        tokenizer = registry.get_default_tokenizer(network)
+        if tokenizer is not None:
+            return tokenizer
+
+    return "simple_tokenizer"
+
+
 def get_image_text_network_name(
     network: str,
     tag: Optional[str] = None,
@@ -55,14 +64,7 @@ def get_image_text_network_name(
     if text_decoder is not None and text_decoder != "conditioned_decoder":
         parts.append(text_decoder)
 
-    if registry.exists(network) is True:
-        default_tokenizer = registry.get_default_tokenizer(network)
-    else:
-        default_tokenizer = "simple_tokenizer"
-    if default_tokenizer is None:
-        default_tokenizer = "simple_tokenizer"
-
-    if tokenizer is not None and tokenizer != default_tokenizer:
+    if tokenizer is not None and tokenizer != get_default_tokenizer(network):
         parts.append(tokenizer)
     if embed_dim is not None:
         parts.append(f"d{embed_dim}")

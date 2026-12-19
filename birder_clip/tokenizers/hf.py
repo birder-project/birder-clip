@@ -10,6 +10,7 @@ from transformers import SentencePieceBackend
 from transformers import TokenizersBackend
 
 from birder_clip.conf import settings
+from birder_clip.tokenizers.base import TextMaskModeType
 from birder_clip.tokenizers.base import caption_token_ids
 from birder_clip.tokenizers.base import get_clean_fn
 from birder_clip.tokenizers.registry import exists as tokenizer_exists
@@ -71,13 +72,23 @@ class HFTokenizer:
         *,
         context_length: int = 77,
         clean: str = "whitespace",
+        text_mask_mode: TextMaskModeType = "pad",
         **kwargs: Any,
     ) -> None:
         self.context_length = context_length
         self.clean_fn = get_clean_fn(clean)
         self.tokenizer = load_hf_tokenizer(source, **kwargs)
+        if text_mask_mode == "eos":
+            if self.tokenizer.padding_side != "right":
+                raise ValueError("Text mask mode 'eos' requires right padding")
+            if self.eos_token_id is None:
+                raise ValueError("Text mask mode 'eos' requires eos_token_id")
+            if self.bos_token_id == self.eos_token_id:
+                raise ValueError("Text mask mode 'eos' requires distinct BOS and EOS token ids")
+
         self.num_special_tokens = self.tokenizer.num_special_tokens_to_add(pair=False)
         self.pad_token_id = self.tokenizer.pad_token_id
+        self.text_mask_mode = text_mask_mode
 
     @property
     def bos_token_id(self) -> Optional[int]:
@@ -114,11 +125,29 @@ class HFTokenizer:
 
 register_tokenizer_prefix("hf:", HFTokenizer)
 
-register_tokenizer("siglip_t5", HFTokenizer, source="timm/ViT-B-16-SigLIP", context_length=64, clean="canonicalize")
 register_tokenizer(
-    "siglip2_gemma", HFTokenizer, source="timm/ViT-SO400M-14-SigLIP2", context_length=64, clean="canonicalize"
+    "siglip_t5",
+    HFTokenizer,
+    source="timm/ViT-B-16-SigLIP",
+    context_length=64,
+    clean="canonicalize",
+    text_mask_mode="eos",
 )
-register_tokenizer("metaclip_v1_bpe", HFTokenizer, source="facebook/metaclip-b16-fullcc2.5b", context_length=77)
 register_tokenizer(
-    "metaclip2_worldwide_bpe", HFTokenizer, source="facebook/metaclip-2-worldwide-b16-384", context_length=77
+    "siglip2_gemma",
+    HFTokenizer,
+    source="timm/ViT-SO400M-14-SigLIP2",
+    context_length=64,
+    clean="canonicalize",
+    text_mask_mode="eos",
+)
+register_tokenizer(
+    "metaclip_v1_bpe", HFTokenizer, source="facebook/metaclip-b16-fullcc2.5b", context_length=77, text_mask_mode="eos"
+)
+register_tokenizer(
+    "metaclip2_worldwide_bpe",
+    HFTokenizer,
+    source="facebook/metaclip-2-worldwide-b16-384",
+    context_length=77,
+    text_mask_mode="eos",
 )
