@@ -6,10 +6,14 @@ import torch
 from birder.common import cli
 from invoke import Exit
 from invoke import task
+from jinja2 import StrictUndefined
+from jinja2 import Template
 
 from birder_clip.common import fs_ops
 from birder_clip.common import lib
 from birder_clip.model_registry import registry
+from birder_clip.net.base import CaptionGeneratorMixin
+from birder_clip.net.base import ZeroShotMixin
 
 if pathlib.Path(__file__).parent != pathlib.Path().resolve():
     print("Can only run from the root directory, aborting...")
@@ -21,6 +25,8 @@ COLOR_RED = 91
 DEFAULT_COLOR = COLOR_GRAY
 
 PROJECT_DIR = "birder_clip"
+HF_DOCS_DIR = "docs/internal/hf_model_cards"
+HF_MODEL_CARD_TEMPLATE = "docs/internal/model_card_template.md.j2"
 
 
 def echo(msg: str, color: int = DEFAULT_COLOR) -> None:
@@ -189,7 +195,16 @@ def pytest(ctx, coverage=False, failfast=False):
 
 @task
 def model_pre_publish(
-    _ctx, model, tag=None, image_encoder=None, text_encoder=None, embed_dim=None, tokenizer=None, epoch=None
+    _ctx,
+    model,
+    tag=None,
+    image_encoder=None,
+    text_encoder=None,
+    text_decoder=None,
+    embed_dim=None,
+    tokenizer=None,
+    epoch=None,
+    hf=True,
 ):
     """
     Generate data required for publishing a model
@@ -197,14 +212,13 @@ def model_pre_publish(
 
     if embed_dim is not None:
         embed_dim = int(embed_dim)
-    if epoch is not None:
-        epoch = int(epoch)
 
     network_name = lib.get_image_text_network_name(
         model,
         tag=tag,
         image_encoder=image_encoder,
         text_encoder=text_encoder,
+        text_decoder=text_decoder,
         embed_dim=embed_dim,
         tokenizer=tokenizer,
     )
@@ -214,6 +228,7 @@ def model_pre_publish(
         tag=tag,
         image_encoder=image_encoder,
         text_encoder=text_encoder,
+        text_decoder=text_decoder,
         embed_dim=embed_dim,
         tokenizer=tokenizer,
         epoch=epoch,
@@ -236,8 +251,31 @@ def model_pre_publish(
     file_size = round(file_size / 1024 / 1024, 1)
     sha256 = cli.calc_sha256(path)
 
-    print(f'"resolution": {size},')
-    print(f'"context_length": {context_length},')
-    print(f'"file_size": {file_size},')
-    print(f'"params": {num_params},')
-    print(f'"sha256": "{sha256}",')
+    print(f'"resolution": {size}')
+    print(f'"context_length": {context_length}')
+    print(f'"file_size": {file_size}')
+    print(f'"params": {num_params}')
+    print(f'"sha256": "{sha256}"')
+
+    # Generate HF model card
+    if hf is True:
+        model_card_path = pathlib.Path(HF_DOCS_DIR).joinpath(f"{network_name}.md")
+        if model_card_path.exists() is False:
+            echo("Model card does not exist, creating from template")
+            with open(HF_MODEL_CARD_TEMPLATE, mode="r", encoding="utf-8") as handle:
+                template_str = handle.read()
+
+            template = Template(template_str, undefined=StrictUndefined, keep_trailing_newline=True)
+            model_card = template.render(
+                model_name=network_name,
+                num_params=num_params,
+                size=size,
+                context_length=context_length,
+                embedding_size=net.embedding_size,
+                zero_shot=isinstance(net, ZeroShotMixin),
+                caption=isinstance(net, CaptionGeneratorMixin),
+            )
+
+            echo(f"Writing model card at {model_card_path}...")
+            with open(model_card_path, mode="w", encoding="utf-8") as handle:
+                handle.write(model_card)

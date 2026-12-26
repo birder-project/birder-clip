@@ -68,6 +68,7 @@ def add_loss_args(parser: argparse.ArgumentParser) -> None:
     group.add_argument(
         "--coca-contrastive-loss-weight", type=float, default=1.0, help="weight assigned to CoCa contrastive loss"
     )
+    group.add_argument("--caption-smoothing-alpha", type=float, default=0.0, help="caption label smoothing alpha")
     group.add_argument(
         "--caption-z-loss-weight",
         type=float,
@@ -408,7 +409,7 @@ def add_dataloader_args(parser: argparse.ArgumentParser) -> None:
         help="backend to load and decode images",
     )
 
-    default_num_workers = min(12, max(os.cpu_count() // 4, 4))  # type: ignore[operator]
+    default_num_workers = min(8, max(os.cpu_count() // 4, 4))  # type: ignore[operator]
     group.add_argument(
         "-j",
         "--num-workers",

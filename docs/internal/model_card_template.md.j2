@@ -1,0 +1,107 @@
+---
+tags:
+{% if zero_shot -%}
+- zero-shot-image-classification
+{% endif -%}
+{% if caption -%}
+- image-to-text
+{% endif -%}
+- birder
+- birder-clip
+- pytorch
+library_name: birder-clip
+license: <LICENSE>
+base_model:
+- <BASE_MODEL>
+---
+
+# Model Card for {{ model_name }}
+
+<SHORT_DESCRIPTION>
+
+See: <BASE_MODEL_URL> and <UPSTREAM_URL> for further details.
+
+## Model Details
+
+- **Model Type:** {% if zero_shot and not caption %}Image-text dual encoder{% elif zero_shot %}Image-text model with caption generation{% else %}Image captioning model{% endif %}
+- **Model Stats:**
+    - Params (M): {{ num_params }}
+    - Input image size: {{ size[0] }} x {{ size[1] }}
+    - Text context length: {{ context_length }} tokens
+{% if zero_shot %}    - Embedding size: {{ embedding_size }}
+{% endif %}
+- **Papers:**
+    - <PAPER_TITLE>: <PAPER_LINK>
+
+## Model Usage
+
+{% macro model_setup(for_caption=false) -%}
+import torch
+from PIL import Image
+
+import birder_clip{% if for_caption %}
+from birder_clip.inference.caption import generate_captions{% endif %}
+
+# Option 1: manual setup (more control over preprocessing)
+net, model_info = birder_clip.load_pretrained_model("{{ model_name }}", inference=True)
+
+# Get the image size the model was trained on
+size = birder_clip.get_size_from_signature(model_info.signature)
+
+# Create an inference transform
+transform = birder_clip.inference_transform(size, model_info.rgb_stats)
+
+# Option 2: helper (quick start with default preprocessing)
+net, model_info, transform = birder_clip.load_pretrained_model_and_transform("{{ model_name }}", inference=True)
+
+tokenizer = birder_clip.load_pretrained_tokenizer("{{ model_name }}")
+
+image = Image.open("path/to/image.jpeg").convert("RGB")
+{%- endmacro -%}
+{% if zero_shot -%}
+### Zero-Shot Image Classification
+
+```python
+{{ model_setup() }}
+class_names = ["European robin", "red fox", "monarch butterfly"]
+tokens = tokenizer([f"a photo of a {class_name}" for class_name in class_names])
+
+with torch.inference_mode():
+    logits = net(transform(image).unsqueeze(dim=0), tokens)
+    probabilities = logits.softmax(dim=-1)
+    # probabilities is a torch.Tensor with torch.Size([1, 3]), representing class probabilities in class_names order
+```
+
+### Image and Text Embeddings
+
+```python
+{{ model_setup() }}
+tokens = tokenizer(["a European robin perched on a branch", "a red fox in a meadow"])
+
+with torch.inference_mode():
+    image_embeddings = net.encode_image(transform(image).unsqueeze(dim=0), normalize=True)
+    text_embeddings = net.encode_text(tokens, normalize=True)
+    # image_embeddings and text_embeddings have torch.Size([1, {{ embedding_size }}]) and torch.Size([2, {{ embedding_size }}]), respectively
+
+    # Calculate cosine similarity (higher = more similar, range: -1 to 1)
+    similarity = image_embeddings @ text_embeddings.T
+```
+
+{% endif -%}
+{% if caption -%}
+### Image Captioning
+
+```python
+{{ model_setup(true) }}
+
+with torch.inference_mode():
+    captions = generate_captions(net, tokenizer, transform(image).unsqueeze(dim=0))
+    # captions is a list of strings, one per image
+```
+
+{% endif -%}
+## Citation
+
+```bibtex
+<BibTeX>
+```

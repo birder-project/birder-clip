@@ -13,6 +13,7 @@ import torch
 from birder.common import cli
 from birder.common import lib as birder_lib
 from birder.common.fs_ops import read_class_file
+from birder.common.fs_ops import read_json_class_file
 from birder.conf import settings as birder_settings
 from birder.data.collators.naflex import NaFlexPathCollator
 from birder.data.dataloader.webdataset import make_wds_loader
@@ -152,6 +153,16 @@ def predict(args: argparse.Namespace) -> None:
     logger.debug(f"Using tokenizer: {net.tokenizer_name}, context length={context_length}")
 
     class_to_idx = get_class_to_idx(args)
+    dataset_class_to_idx = class_to_idx  # Keep original class names for dataset labels
+
+    if args.class_mapping is not None:
+        num_classes = len(class_to_idx)
+        class_mapping = read_json_class_file(args.class_mapping)
+        idx_to_class = dict(zip(class_to_idx.values(), class_to_idx.keys()))
+        idx_to_class.update(dict(zip(class_mapping.values(), class_mapping.keys())))
+        class_to_idx = dict(zip(idx_to_class.values(), idx_to_class.keys()))
+        assert len(class_to_idx) == num_classes
+
     logger.debug(f"Using {len(class_to_idx)} classes")
     class_names = birder_lib.class_list_from_class_to_idx(class_to_idx)
 
@@ -203,7 +214,11 @@ def predict(args: argparse.Namespace) -> None:
     else:
         loader = get_image_loader(args.img_loader, input_channels)
         dataset = make_image_dataset(
-            args.data_path, class_to_idx, transforms=inference_transform, loader=loader, hierarchical=args.hierarchical
+            args.data_path,
+            dataset_class_to_idx,
+            transforms=inference_transform,
+            loader=loader,
+            hierarchical=args.hierarchical,
         )
         num_samples = len(dataset)
         inference_loader = DataLoader(
@@ -393,12 +408,16 @@ def get_args_parser() -> argparse.ArgumentParser:
         description="Run zero-shot image classification",
         epilog=(
             "Usage example:\n"
-            "python -m birder_clip.scripts.zero_shot --network openai_clip_vit_l14 --classes eagle hawk falcon --gpu "
-            "--template-set identity data/validation_il-common_packed\n"
-            "python -m birder_clip.scripts.zero_shot -n laion_clip_vit_h14 --gpu --amp "
-            "--save-results ../birder/data/validation_il-common_packed\n"
-            "python -m birder_clip.scripts.zero_shot -n siglip_v2_vit_so400m_p14 --template-set default --gpu "
-            "--shuffle --show ../birder/data/validation_il-common_packed\n"
+            "python -m birder_clip.scripts.zero_shot --network openai_clip_vit_l14 --classes eagle hawk falcon "
+            "--template-set identity --gpu data/validation_eu-common_packed\n"
+            "python -m birder_clip.scripts.zero_shot -n laion_clip_vit_h14 --amp --save-results --gpu "
+            "../birder/data/validation_eu-common_packed\n"
+            "python -m birder_clip.scripts.zero_shot -n siglip_v2_vit_so400m_p14 --template-set default "
+            "--show --shuffle --gpu ../birder/data/validation_il-all_packed\n"
+            "python -m birder_clip.scripts.zero_shot -n clip --image-encoder vit_reg4_so150m_p14_ls "
+            "--text-encoder transformer_encoder_rope_ap_gpt2 --embed-dim 512 --tokenizer gpt2_bpe -e 10 -t lit-inat21 "
+            "--amp --amp-dtype bfloat16 --template-set default --batch-size 256 --gpu "
+            "--class-mapping ../birder/public_datasets_metadata/inat21-mapping.json ~/Datasets/inat2021/val\n"
         ),
         formatter_class=cli.ArgumentHelpFormatter,
     )
@@ -550,6 +569,9 @@ def get_args_parser() -> argparse.ArgumentParser:
     parser.add_argument("--wds-size", type=int, metavar="N", help="size of the wds dataset")
     parser.add_argument("--wds-info", type=str, action="append", metavar="FILE", help="one or more wds info file paths")
     parser.add_argument("--wds-split", type=str, default="validation", metavar="NAME", help="wds dataset split to load")
+    parser.add_argument(
+        "--class-mapping", type=str, help="json file with alternative class names (can be partial mapping)"
+    )
     parser.add_argument(
         "--hierarchical",
         default=False,

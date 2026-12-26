@@ -33,10 +33,14 @@ class TestTextNetworks(unittest.TestCase):
         first = _global_pool(features, tokens, pool_type="first")
         last = _global_pool(features, tokens, pool_type="last")
         eos = _global_pool(features, tokens, pool_type="eos", eos_token_id=9)
+        avg = _global_pool(features, tokens, pool_type="avg", valid_mask=tokens.ne(0))
 
         self.assertTrue(torch.equal(first, features[:, 0]))
         self.assertTrue(torch.equal(last, features[:, -1]))
         self.assertTrue(torch.equal(eos, torch.stack([features[0, 1], features[1, 2]])))
+        torch.testing.assert_close(
+            avg, torch.stack([features[0, :3].float().mean(dim=0), features[1, :3].float().mean(dim=0)])
+        )
 
     def test_text_transformer_encoder_padding_attention_mask(self) -> None:
         net = registry.text_encoder_factory(
@@ -77,17 +81,121 @@ class TestTextNetworks(unittest.TestCase):
 
     def test_text_transformer_encoder_pool_types_forward(self) -> None:
         tokens = _text_tokens()
-        for pool_type in ("first", "last", "eos"):
+        for pool_type in ("first", "last", "eos", "avg", "ap"):
             with self.subTest(pool_type=pool_type):
                 net = registry.text_encoder_factory(
                     "transformer_encoder_small",
-                    config={"pool_type": pool_type},
+                    config={"pool_type": pool_type, "pad_token_id": 0},
                     context_length=TEST_CONTEXT_LENGTH,
                 )
                 out = net(tokens)
 
                 self.assertSequenceEqual(out.shape, (3, net.embedding_size))
                 self.assertTrue(torch.isfinite(out).all())
+
+    def test_text_transformer_encoder_masked_pool(self) -> None:
+        # A real token sharing the pad id is part of the caption, everything after EOS is padding
+        text = torch.tensor([[1, 0, 2, TEST_EOS_TOKEN_ID, 0, 0, 0, 0], [3, 4, 5, 6, 7, 2, 4, TEST_EOS_TOKEN_ID]])
+        changed_padding_text = torch.tensor(
+            [[1, 0, 2, TEST_EOS_TOKEN_ID, 5, 6, 7, 1], [3, 4, 5, 6, 7, 2, 4, TEST_EOS_TOKEN_ID]]
+        )
+        config = {"hidden_dim": 192, "num_heads": 3, "num_layers": 2, "pad_token_id": 0, "text_mask_mode": "eos"}
+        for pool_type in ("avg", "ap"):
+            for causal_mask in (True, False):
+                with self.subTest(pool_type=pool_type, causal_mask=causal_mask):
+                    net = registry.text_encoder_factory(
+                        "transformer_encoder_small",
+                        config={**config, "pool_type": pool_type, "causal_mask": causal_mask},
+                        context_length=TEST_CONTEXT_LENGTH,
+                    )
+                    net.eval()
+                    with torch.inference_mode():
+                        out = net(text)
+                        changed_padding_out = net(changed_padding_text)
+
+                    torch.testing.assert_close(out, changed_padding_out)
+
+        # Masked pooling requires a pad token id
+        for pool_type in ("avg", "ap"):
+            with self.subTest(pool_type=pool_type), self.assertRaises(ValueError):
+                registry.text_encoder_factory("transformer_encoder_small", config={"pool_type": pool_type})
+
+    def test_text_transformer_encoder_freeze_head(self) -> None:
+        net = registry.text_encoder_factory(
+            "transformer_encoder_small",
+            config={"pool_type": "ap", "pad_token_id": 0},
+            context_length=TEST_CONTEXT_LENGTH,
+        )
+        net.freeze_head()
+
+        for name, param in net.named_parameters():
+            is_head = name.startswith(("attn_pool.", "text_projection."))
+            self.assertEqual(param.requires_grad, not is_head, msg=name)
+
+    def test_text_transformer_encoder_rope(self) -> None:
+        config = {
+            "hidden_dim": 192,
+            "num_heads": 3,
+            "num_layers": 2,
+            "causal_mask": False,
+            "pool_type": "avg",
+            "pad_token_id": 0,
+            "text_mask_mode": "eos",
+            "abs_pos_embed": False,
+            "rope": True,
+        }
+        text = torch.tensor([[1, 0, 2, TEST_EOS_TOKEN_ID, 0, 0, 0, 0]])
+        for class_token in (False, True):
+            with self.subTest(class_token=class_token):
+                net = registry.text_encoder_factory(
+                    "transformer_encoder_small",
+                    config={**config, "class_token": class_token},
+                    context_length=TEST_CONTEXT_LENGTH,
+                )
+                net.eval()
+                self.assertIsNone(net.pos_embedding)
+
+                # Trimming the padding does not change the output, the appended class token is not rotated
+                with torch.inference_mode():
+                    out = net(text)
+                    trimmed_out = net(text[:, :4])
+
+                torch.testing.assert_close(out, trimmed_out)
+
+                # Rotary positions are absolute, adjusting the context length resizes the table only
+                for context_length in (TEST_CONTEXT_LENGTH - 4, TEST_CONTEXT_LENGTH + 4):
+                    net.adjust_context_length(context_length)
+                    self.assertEqual(net.rope.pos_embed.size(0), context_length)
+                    with torch.inference_mode():
+                        adjusted_out = net(text[:, :4])
+
+                    torch.testing.assert_close(out, adjusted_out)
+
+        # With both positional embeddings, each one affects the output
+        hybrid_net = registry.text_encoder_factory(
+            "transformer_encoder_small", config={**config, "abs_pos_embed": True}, context_length=TEST_CONTEXT_LENGTH
+        )
+        abs_net = registry.text_encoder_factory(
+            "transformer_encoder_small",
+            config={**config, "abs_pos_embed": True, "rope": False},
+            context_length=TEST_CONTEXT_LENGTH,
+        )
+        rope_net = registry.text_encoder_factory(
+            "transformer_encoder_small", config=config, context_length=TEST_CONTEXT_LENGTH
+        )
+        state_dict = hybrid_net.state_dict()
+        abs_net.load_state_dict(state_dict)
+        rope_net.load_state_dict({k: v for k, v in state_dict.items() if k != "pos_embedding"})
+        hybrid_net.eval()
+        abs_net.eval()
+        rope_net.eval()
+        with torch.inference_mode():
+            hybrid_out = hybrid_net(text)
+            abs_out = abs_net(text)
+            rope_out = rope_net(text)
+
+        self.assertFalse(torch.allclose(hybrid_out, abs_out))
+        self.assertFalse(torch.allclose(hybrid_out, rope_out))
 
     def test_text_conditioned_decoder_forward_features_from_embeddings(self) -> None:
         net = registry.text_decoder_factory(

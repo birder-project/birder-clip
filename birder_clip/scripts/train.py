@@ -78,6 +78,7 @@ from birder_clip.net import CoCa
 from birder_clip.net import MaMMUT
 from birder_clip.net.base import CaptionGeneratorMixin
 from birder_clip.net.base import get_image_text_signature
+from birder_clip.net.text import TransformerEncoder
 from birder_clip.tokenizers import Tokenizer
 from birder_clip.tokenizers import get_tokenizer
 
@@ -313,12 +314,12 @@ def train(args: argparse.Namespace) -> None:
         )
 
     # Check the text masking against the tokenizer layout where padding can affect text features
-    if (
-        net.text_encoder is not None
-        and hasattr(net.text_encoder, "causal_mask") is True
-        and hasattr(net.text_encoder, "class_token") is True
-    ):
-        if net.text_encoder.causal_mask is False or net.text_encoder.class_token is not None:
+    if isinstance(net.text_encoder, TransformerEncoder):
+        if (
+            net.text_encoder.causal_mask is False
+            or net.text_encoder.class_token is not None
+            or net.text_encoder.pool_type in ("avg", "ap")
+        ):
             _check_text_mask("text encoder", net.text_encoder, tokenizer)
 
     # A pad_token_id of None disables contrastive text masking (OpenCLIP legacy semantics)
@@ -650,6 +651,7 @@ def train(args: argparse.Namespace) -> None:
             text_mask_mode=tokenizer.text_mask_mode,
             pad_token_id=tokenizer.pad_token_id,
             eos_token_id=tokenizer.eos_token_id,
+            label_smoothing=args.caption_smoothing_alpha,
             z_loss_weight=args.caption_z_loss_weight,
         )
         caption_target_mask = criterion.caption_target_mask
@@ -658,6 +660,7 @@ def train(args: argparse.Namespace) -> None:
             text_mask_mode=tokenizer.text_mask_mode,
             pad_token_id=tokenizer.pad_token_id,
             eos_token_id=tokenizer.eos_token_id,
+            label_smoothing=args.caption_smoothing_alpha,
             z_loss_weight=args.caption_z_loss_weight,
         )
         caption_target_mask = criterion.caption_target_mask
@@ -1473,6 +1476,10 @@ def validate_args(args: argparse.Namespace) -> None:
         raise cli.ValidationError("--coca-caption-loss-weight must be greater than 0")
     if args.coca_contrastive_loss_weight < 0.0:
         raise cli.ValidationError("--coca-contrastive-loss-weight must be non-negative")
+    if args.caption_smoothing_alpha < 0 or args.caption_smoothing_alpha >= 0.5:
+        raise cli.ValidationError(
+            f"--caption-smoothing-alpha must be in range of [0, 0.5), got {args.caption_smoothing_alpha}"
+        )
     if args.caption_z_loss_weight < 0.0:
         raise cli.ValidationError("--caption-z-loss-weight must be non-negative")
 

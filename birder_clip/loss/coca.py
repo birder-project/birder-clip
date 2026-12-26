@@ -34,6 +34,7 @@ class CoCaLoss(torch.nn.Module):
         text_mask_mode: TextMaskModeType = "pad",
         pad_token_id: Optional[int] = 0,
         eos_token_id: Optional[int] = None,
+        label_smoothing: float = 0.0,
         z_loss_weight: float = 0.0,
     ) -> None:
         super().__init__()
@@ -44,6 +45,7 @@ class CoCaLoss(torch.nn.Module):
             text_mask_mode=text_mask_mode,
             pad_token_id=pad_token_id,
             eos_token_id=eos_token_id,
+            label_smoothing=label_smoothing,
             z_loss_weight=z_loss_weight,
         )
 

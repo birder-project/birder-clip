@@ -14,7 +14,7 @@ keywords = [
 ]
 license = "Apache-2.0"
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
     "Intended Audience :: Developers",
     "Intended Audience :: Education",
@@ -36,7 +36,7 @@ Issues = "https://gitlab.com/birder/birder-clip/-/issues"
 Changelog = "https://gitlab.com/birder/birder-clip/-/blob/main/CHANGELOG.md"
 
 [build-system]
-requires = ["setuptools>=64"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]

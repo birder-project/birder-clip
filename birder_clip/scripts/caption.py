@@ -117,6 +117,9 @@ def caption(args: argparse.Namespace) -> None:
     if args.fast_matmul is True or args.amp is True:
         torch.set_float32_matmul_precision("high")
 
+    if args.compile is True:
+        raise NotImplementedError("Compilation is not supported for caption generation yet")
+
     input_channels = lib.get_channels_from_signature(model_info.signature)
     loader = get_image_loader(args.img_loader, input_channels)
     dataset = make_image_dataset(
@@ -238,6 +241,11 @@ def get_args_parser() -> argparse.ArgumentParser:
     parser.add_argument("-e", "--epoch", type=int, metavar="N", help="model checkpoint to load")
     parser.add_argument("-t", "--tag", type=str, help="model tag")
     parser.add_argument("--st", "--safetensors", default=False, action="store_true", help="load Safetensors weights")
+    parser.add_argument("--compile", default=False, action="store_true", help="enable compilation")
+    parser.add_argument("--compile-fullgraph", default=False, action="store_true", help="compile using fullgraph=True")
+    parser.add_argument(
+        "--compile-mode", type=str, choices=list(torch._inductor.list_mode_options().keys()), help="torch.compile mode"
+    )
     parser.add_argument(
         "--model-dtype",
         type=str,
@@ -334,6 +342,10 @@ def validate_args(args: argparse.Namespace) -> None:
     if args.text_decoder_config is not None and "context_length" in args.text_decoder_config:
         raise cli.ValidationError("--text-decoder-config cannot contain context_length")
 
+    if args.compile_fullgraph is True and args.compile is False:
+        raise cli.ValidationError("--compile-fullgraph requires --compile")
+    if args.compile_mode is not None and args.compile is False:
+        raise cli.ValidationError("--compile-mode requires --compile")
     if args.naflex is True and args.simple_crop is True:
         raise cli.ValidationError("--naflex cannot be used with --simple-crop")
     if args.amp is True and args.model_dtype != "float32":

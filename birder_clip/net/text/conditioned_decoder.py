@@ -94,7 +94,7 @@ class SelfAttentionBlock(nn.Module):
         mlp_dim: int,
         dropout: float,
         attention_dropout: float,
-        activation_layer: type[nn.Module],
+        activation_layer: Callable[..., nn.Module],
         layer_scale_init_value: Optional[float] = None,
         norm_layer: Callable[..., nn.Module] = nn.LayerNorm,
         norm_layer_eps: float = 1e-5,
@@ -102,10 +102,12 @@ class SelfAttentionBlock(nn.Module):
         qk_norm: bool = False,
     ) -> None:
         super().__init__()
+
+        # Attention block
         self.norm1 = norm_layer(hidden_dim, eps=norm_layer_eps)
         self.attn = Attention(
             hidden_dim,
-            num_heads,
+            num_heads=num_heads,
             attn_drop=attention_dropout,
             proj_drop=0.0,
             qkv_bias=qkv_bias,
@@ -114,15 +116,19 @@ class SelfAttentionBlock(nn.Module):
             norm_layer_eps=norm_layer_eps,
         )
         self.attn.is_causal = True
+
         if layer_scale_init_value is not None:
             self.layer_scale_1 = LayerScale(hidden_dim, layer_scale_init_value)
-            self.layer_scale_2 = LayerScale(hidden_dim, layer_scale_init_value)
         else:
             self.layer_scale_1 = nn.Identity()
-            self.layer_scale_2 = nn.Identity()
 
+        # MLP block
         self.norm2 = norm_layer(hidden_dim, eps=norm_layer_eps)
         self.mlp = FFN(hidden_dim, mlp_dim, act_layer=activation_layer, dropout=dropout)
+        if layer_scale_init_value is not None:
+            self.layer_scale_2 = LayerScale(hidden_dim, layer_scale_init_value)
+        else:
+            self.layer_scale_2 = nn.Identity()
 
     def forward(self, target: torch.Tensor) -> torch.Tensor:
         target = target + self.layer_scale_1(self.attn(self.norm1(target)))
@@ -139,7 +145,7 @@ class CrossAttentionBlock(nn.Module):
         mlp_dim: int,
         dropout: float,
         attention_dropout: float,
-        activation_layer: type[nn.Module],
+        activation_layer: Callable[..., nn.Module],
         kv_dim: Optional[int] = None,
         layer_scale_init_value: Optional[float] = None,
         norm_layer: Callable[..., nn.Module] = nn.LayerNorm,
@@ -151,11 +157,12 @@ class CrossAttentionBlock(nn.Module):
         if kv_dim is None:
             kv_dim = hidden_dim
 
+        # Attention block
         self.norm1 = norm_layer(hidden_dim, eps=norm_layer_eps)
         self.memory_norm = norm_layer(kv_dim, eps=norm_layer_eps)
         self.attn = CrossAttention(
             hidden_dim,
-            num_heads,
+            num_heads=num_heads,
             attn_drop=attention_dropout,
             proj_drop=0.0,
             kv_dim=kv_dim,
@@ -164,15 +171,19 @@ class CrossAttentionBlock(nn.Module):
             norm_layer=norm_layer,
             norm_layer_eps=norm_layer_eps,
         )
+
         if layer_scale_init_value is not None:
             self.layer_scale_1 = LayerScale(hidden_dim, layer_scale_init_value)
-            self.layer_scale_2 = LayerScale(hidden_dim, layer_scale_init_value)
         else:
             self.layer_scale_1 = nn.Identity()
-            self.layer_scale_2 = nn.Identity()
 
+        # MLP block
         self.norm2 = norm_layer(hidden_dim, eps=norm_layer_eps)
         self.mlp = FFN(hidden_dim, mlp_dim, act_layer=activation_layer, dropout=dropout)
+        if layer_scale_init_value is not None:
+            self.layer_scale_2 = LayerScale(hidden_dim, layer_scale_init_value)
+        else:
+            self.layer_scale_2 = nn.Identity()
 
     def forward(
         self, target: torch.Tensor, memory: torch.Tensor, cross_attn_mask: Optional[torch.Tensor] = None
@@ -193,7 +204,7 @@ class DecoderBlock(nn.Module):
         mlp_dim: int,
         dropout: float,
         attention_dropout: float,
-        activation_layer: type[nn.Module],
+        activation_layer: Callable[..., nn.Module],
         kv_dim: Optional[int] = None,
         layer_scale_init_value: Optional[float] = None,
         norm_layer: Callable[..., nn.Module] = nn.LayerNorm,
@@ -251,7 +262,7 @@ class Decoder(nn.Module):
         kv_dim: Optional[int] = None,
         qkv_bias: bool = True,
         qk_norm: bool = False,
-        activation_layer: type[nn.Module] = nn.GELU,
+        activation_layer: Callable[..., nn.Module] = nn.GELU,
         layer_scale_init_value: Optional[float] = None,
         norm_layer: Callable[..., nn.Module] = nn.LayerNorm,
         norm_layer_eps: float = 1e-5,

@@ -242,6 +242,22 @@ class TestCoCaLoss(unittest.TestCase):
             torch.equal(criterion.caption_target_mask(texts), expected_criterion.caption_target_mask(texts))
         )
 
+    def test_coca_caption_loss_label_smoothing(self) -> None:
+        criterion = CoCaLoss(clip_loss_weight=0.0, pad_token_id=0, label_smoothing=0.1)
+        features = torch.rand(2, 8)
+        logits = torch.rand(2, 4, 6)
+        texts = torch.tensor([[1, 2, 0, 0], [1, 3, 4, 0]])
+
+        caption_loss = criterion(features, features, logits, texts, torch.ones([]))["caption_loss"]
+        expected_caption_loss = F.cross_entropy(
+            logits[:, :-1].permute(0, 2, 1),
+            texts[:, 1:],
+            ignore_index=0,
+            label_smoothing=0.1,
+        )
+
+        torch.testing.assert_close(caption_loss, expected_caption_loss)
+
 
 class TestCaptionLoss(unittest.TestCase):
     def test_caption_loss_full_length_logits(self) -> None:

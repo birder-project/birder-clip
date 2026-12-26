@@ -22,7 +22,7 @@ class HFTextEncoder(TextEncoderBaseNet):
         source: str = self.config["source"]
         hidden_dim: int = self.config["hidden_dim"]
         output_dim: int = self.config.get("output_dim", hidden_dim)
-        pool_type: Literal["first", "last", "mean", "eos"] = self.config.get("pool_type", "first")
+        pool_type: Literal["first", "last", "avg", "eos"] = self.config.get("pool_type", "first")
         proj_bias: bool = self.config.get("proj_bias", False)
         pad_token_id: Optional[int] = self.config.get("pad_token_id", None)
         eos_token_id: Optional[int] = self.config.get("eos_token_id", None)
@@ -32,7 +32,7 @@ class HFTextEncoder(TextEncoderBaseNet):
         hf_config_overrides: dict[str, Any] = self.config.get("hf_config", {})
         hf_model_kwargs: dict[str, Any] = self.config.get("model_kwargs", {})
 
-        if pool_type not in ("first", "last", "mean", "eos"):
+        if pool_type not in ("first", "last", "avg", "eos"):
             raise ValueError(f"Unknown pool_type '{pool_type}'")
 
         hf_config = AutoConfig.from_pretrained(  # nosec B615
@@ -130,7 +130,7 @@ class HFTextEncoder(TextEncoderBaseNet):
                 indices = torch.where(attention_mask, positions, 0).amax(dim=1)
                 pooled = features[torch.arange(features.size(0), device=features.device), indices]
 
-        elif self.pool_type == "mean":
+        elif self.pool_type == "avg":
             attention_mask = self._attention_mask(text)
             if attention_mask is None:
                 pooled = features.mean(dim=1)
@@ -171,7 +171,7 @@ registry.register_model_config(
     config={
         "source": "roberta-base",
         "hidden_dim": 768,
-        "pool_type": "mean",
+        "pool_type": "avg",
         "model_kwargs": {"add_pooling_layer": False},
     },
 )

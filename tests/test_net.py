@@ -29,13 +29,14 @@ CLIP_TEST_CASES = [
     ("rope_vit_s32", "transformer_encoder_small", {"causal_mask": False, "pad_token_id": 0}),
     ("swin_transformer_v2_t", "transformer_encoder_small", {"pool_type": "last"}),
     ("vit_s16", "transformer_encoder_small", {}),
+    ("vit_s16", "transformer_encoder_rope_ap", {"output_dim": TEST_EMBED_DIM}),
 ]
 
 COCA_TEST_CASES = [
     # Image encoder, text encoder, text config
     ("regnet_y_200m", "transformer_encoder_small", {"pool_type": "last"}),
     ("focalnet_t_srf", "transformer_encoder_small", {"pool_type": "last"}),
-    ("vit_s16", "transformer_encoder_small", {"pool_type": "last"}),
+    ("vit_s16", "transformer_encoder_small", {"pool_type": "last", "abs_pos_embed": False, "rope": True}),
 ]
 
 MAMMUT_TEST_CASES = [

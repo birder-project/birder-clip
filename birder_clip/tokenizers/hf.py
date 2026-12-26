@@ -151,3 +151,16 @@ register_tokenizer(
     context_length=77,
     text_mask_mode="eos",
 )
+register_tokenizer(
+    "gpt2_bpe",
+    HFTokenizer,
+    source="openai-community/gpt2",
+    context_length=80,
+    clean="none",
+    bos_token="<|bos|>",  # nosec B106
+    eos_token="<|eos|>",
+    pad_token="<|pad|>",
+    add_bos_token=True,
+    add_eos_token=True,
+    split_special_tokens=True,
+)

@@ -108,6 +108,10 @@ def canonicalize_text(text: str) -> str:
     return whitespace_clean(text)
 
 
+def _clean_none(text: str) -> str:
+    return text
+
+
 def _clean_lower(text: str) -> str:
     return whitespace_clean(basic_clean(text)).lower()
 
@@ -121,6 +125,8 @@ def _clean_canonicalize(text: str) -> str:
 
 
 def get_clean_fn(clean: str) -> Callable[[str], str]:
+    if clean == "none":
+        return _clean_none
     if clean == "lower":
         return _clean_lower
     if clean == "whitespace":

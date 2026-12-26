@@ -159,11 +159,7 @@ class CLIP(BaseNet, ZeroShotMixin):
 
 
 registry.register_model_config("clip", CLIP, config={})
-registry.register_model_config(
-    "siglip",
-    CLIP,
-    config={"init_logit_scale": math.log(10.0), "init_logit_bias": -10.0},
-)
+registry.register_model_config("siglip", CLIP, config={"init_logit_scale": math.log(10.0), "init_logit_bias": -10.0})
 
 # OpenAI CLIP - https://arxiv.org/abs/2103.00020
 registry.register_model_config(
@@ -355,7 +351,7 @@ registry.register_model_config(
     },
 )
 
-# PE Core - https://arxiv.org/abs/2504.13181
+# PE-Core - https://arxiv.org/abs/2504.13181
 registry.register_model_config(
     "pe_core_s16",
     CLIP,
@@ -795,33 +791,98 @@ registry.register_model_config(
 # Weights
 ####################
 
-registry.register_weights(
+registry.register_weights(  # OpenAI CLIP: https://arxiv.org/abs/2103.00020
+    "openai_clip_vit_b16",
+    {
+        "url": "https://huggingface.co/birder-project/openai_clip_vit_b16/resolve/main",
+        "description": (
+            "ViT B/16 image-text model pretrained by OpenAI using CLIP. "
+            "Converted to the Birder CLIP format without additional training"
+        ),
+        "resolution": (224, 224),
+        "context_length": 77,
+        "formats": {
+            "pt": {
+                "file_size": 570.9,
+                "sha256": "f8c8dd432e477793c919ae4e74388ecc7fa3f5625dc20d1b3374e4db1b7749a6",
+            },
+        },
+        "net": {"network": "openai_clip_vit_b16"},
+    },
+)
+registry.register_weights(  # OpenAI CLIP: https://arxiv.org/abs/2103.00020
     "openai_clip_vit_l14",
     {
-        "description": "ViT l14 image-text model pretrained by OpenAI using CLIP",
+        "url": "https://huggingface.co/birder-project/openai_clip_vit_l14/resolve/main",
+        "description": (
+            "ViT L/14 image-text model pretrained by OpenAI using CLIP. "
+            "Converted to the Birder CLIP format without additional training"
+        ),
         "resolution": (224, 224),
         "context_length": 77,
         "formats": {
             "pt": {
                 "file_size": 1468.1,
-                "sha256": "1020f6b1b35a551c22993788d38e0dd4933af3616b120d7375364cde9786fcb6",
-            }
+                "sha256": "8e05316a9ff2320d16ac43d8626381542a75e9dccb28a737e67f289d8659af49",
+            },
         },
         "net": {"network": "openai_clip_vit_l14"},
     },
 )
-registry.register_weights(
+registry.register_weights(  # PE-Core - https://arxiv.org/abs/2504.13181
+    "pe_core_s16",
+    {
+        "url": "https://huggingface.co/birder-project/pe_core_s16/resolve/main",
+        "description": (
+            "RoPEi ViT S/16 image-text model with attention pooling, pretrained by Meta FAIR using CLIP. "
+            "Converted to the Birder CLIP format without additional training"
+        ),
+        "resolution": (384, 384),
+        "context_length": 32,
+        "formats": {
+            "pt": {
+                "file_size": 332.7,
+                "sha256": "46f1d81db19883c6906036c86d6c78bb51d9814e11976b016d99f148d5efa2d8",
+            },
+        },
+        "net": {"network": "pe_core_s16"},
+    },
+)
+registry.register_weights(  # PE-Core - https://arxiv.org/abs/2504.13181
     "pe_core_b16",
     {
-        "description": "RoPEi ViT b16 image encoder pretrained by Meta FAIR using CLIP",
+        "url": "https://huggingface.co/birder-project/pe_core_b16/resolve/main",
+        "description": (
+            "RoPEi ViT B/16 image-text model with attention pooling, pretrained by Meta FAIR using CLIP. "
+            "Converted to the Birder CLIP format without additional training"
+        ),
         "resolution": (224, 224),
         "context_length": 32,
         "formats": {
             "pt": {
                 "file_size": 1707.8,
-                "sha256": "11453d4a36fad6dbd802ec9fa35375ce0ae8b7b156a5ca45c0e87587df05290f",
-            }
+                "sha256": "6d969b33228e324a425595b05ca4199b6c95476dd48d0bc501970f4ab3beccf4",
+            },
         },
         "net": {"network": "pe_core_b16"},
+    },
+)
+registry.register_weights(  # PE-Core - https://arxiv.org/abs/2504.13181
+    "pe_core_l14",
+    {
+        "url": "https://huggingface.co/birder-project/pe_core_l14/resolve/main",
+        "description": (
+            "RoPEi ViT L/14 image-text model with attention pooling, pretrained by Meta FAIR using CLIP. "
+            "Converted to the Birder CLIP format without additional training"
+        ),
+        "resolution": (336, 336),
+        "context_length": 32,
+        "formats": {
+            "pt": {
+                "file_size": 2560.4,
+                "sha256": "9738ba33537e90b68441c37c9eff1fce82b6dbb0581e4538ec18f3d145d90d75",
+            },
+        },
+        "net": {"network": "pe_core_l14"},
     },
 )

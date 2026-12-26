@@ -442,6 +442,15 @@ class OpenCLIPLegacyCoCa(CoCa):
     https://github.com/mlfoundations/open_clip/pull/1084.
     """
 
+    def __init__(self, *, config: Optional[dict[str, Any]] = None) -> None:
+        super().__init__(config=config)
+
+        # The legacy text path re-implements the learned positional embedding and does not apply RoPE
+        if self.text_encoder.pos_embedding is None or self.text_encoder.rope is not None:
+            raise ValueError(
+                "OpenCLIPLegacyCoCa requires a text encoder with learned absolute positional embeddings and no RoPE"
+            )
+
     def _legacy_text_attention_mask(self, text: torch.Tensor) -> Optional[torch.Tensor]:
         if self.text_encoder.class_token is None and self.text_encoder.pad_token_id is None:
             return None

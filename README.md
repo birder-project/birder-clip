@@ -23,7 +23,7 @@ Full training is supported, but for large-scale CLIP pretraining you are probabl
 1. Ensure your environment meets the minimum requirements:
    - Python 3.11 or newer
    - PyTorch 2.14.0 or newer (installed for your hardware/driver stack)
-   - Birder 0.9.1 or newer
+   - Birder 0.9.2 or newer
 
 1. Install the latest Birder CLIP version:
 
@@ -87,7 +87,7 @@ Birder CLIP includes training support for image-text datasets in CSV and WebData
 
 ## Project Status and Contributions
 
-Birder CLIP is an early alpha project. APIs, model names, checkpoints, training recipes and command-line options may change without notice.
+Birder CLIP is in beta. APIs, model names, checkpoints, training recipes and command-line options may change without notice.
 
 This is currently a personal project in active development. Suggestions, bug reports and feedback are welcome through the project's issue tracker, but the project is not yet stable enough for broad external contributions.
 
