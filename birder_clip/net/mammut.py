@@ -86,7 +86,7 @@ class MaMMUT(BaseNet, CaptionGeneratorMixin, ZeroShotMixin):
         self.embedding_size = embed_dim
         self.tokenizer_name = tokenizer_name
 
-        # Weights initialization
+        # Weight initialization
         nn.init.normal_(self.visual_projection.weight, std=self.visual_projection.in_features**-0.5)
 
     def set_grad_checkpointing(

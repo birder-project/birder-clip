@@ -9,6 +9,7 @@ import polars as pl
 import torch
 from birder.common import cli
 from birder.common import lib as birder_lib
+from birder.common import training_utils
 from birder.conf import settings as birder_settings
 from birder.data.collators.naflex import NaFlexPathCollator
 from birder.data.datasets.directory import ImageLoaderName
@@ -56,6 +57,9 @@ def caption(args: argparse.Namespace) -> None:
         torch.cuda.set_device(args.gpu_id)
 
     logger.info(f"Using device {device}")
+
+    if args.seed is not None:
+        training_utils.set_random_seeds(args.seed)
 
     model_dtype: torch.dtype = getattr(torch, args.model_dtype)
     if args.amp_dtype is None:
@@ -155,8 +159,20 @@ def caption(args: argparse.Namespace) -> None:
         base_output_path = f"{base_output_path}_sc"
     if args.num_beams > 1:
         base_output_path = f"{base_output_path}_beam{args.num_beams}"
+    if args.min_new_tokens is not None:
+        base_output_path = f"{base_output_path}_min{args.min_new_tokens}"
     if args.max_new_tokens is not None:
         base_output_path = f"{base_output_path}_max{args.max_new_tokens}"
+    if args.repetition_penalty is not None:
+        base_output_path = f"{base_output_path}_rep{args.repetition_penalty}"
+    if args.temperature is not None:
+        base_output_path = f"{base_output_path}_temp{args.temperature}"
+    if args.top_k is not None:
+        base_output_path = f"{base_output_path}_topk{args.top_k}"
+    if args.top_p is not None:
+        base_output_path = f"{base_output_path}_topp{args.top_p}"
+    if args.seed is not None:
+        base_output_path = f"{base_output_path}_seed{args.seed}"
     if args.model_dtype != "float32":
         base_output_path = f"{base_output_path}_{args.model_dtype}"
     if args.prefix is not None:
@@ -166,6 +182,19 @@ def caption(args: argparse.Namespace) -> None:
 
     captions_path = birder_settings.RESULTS_DIR.joinpath(f"{base_output_path}_captions.csv")
 
+    # Optional generation settings, passed only when set (otherwise the transformers defaults apply)
+    generation_kwargs: dict[str, Any] = {}
+    if args.repetition_penalty is not None:
+        generation_kwargs["repetition_penalty"] = args.repetition_penalty
+    if args.temperature is not None or args.top_k is not None or args.top_p is not None:
+        generation_kwargs["do_sample"] = True  # Any sampling setting enables sampling
+    if args.temperature is not None:
+        generation_kwargs["temperature"] = args.temperature
+    if args.top_k is not None:
+        generation_kwargs["top_k"] = args.top_k
+    if args.top_p is not None:
+        generation_kwargs["top_p"] = args.top_p
+
     # Inference
     tic = time.time()
     infer_iter = infer_dataloader_iter(
@@ -173,6 +202,7 @@ def caption(args: argparse.Namespace) -> None:
         net,
         tokenizer,
         inference_loader,
+        min_new_tokens=args.min_new_tokens,
         max_new_tokens=args.max_new_tokens,
         num_beams=args.num_beams,
         model_dtype=model_dtype,
@@ -180,16 +210,26 @@ def caption(args: argparse.Namespace) -> None:
         amp_dtype=amp_dtype,
         num_samples=num_samples,
         chunk_size=args.chunk_size,
+        generation_kwargs=generation_kwargs,
     )
     append = False  # Append mode for captions, only False for the first chunk
     num_empty = 0
     with torch.inference_mode():
         for sample_paths, captions in infer_iter:
-            # Empty captions are not valid training samples
-            samples = [(path, text) for path, text in zip(sample_paths, captions) if len(text.strip()) > 0]
-            num_empty += len(captions) - len(samples)
-            save_captions(captions_path, [path for path, _ in samples], [text for _, text in samples], append=append)
-            append = True
+            if args.print_captions is True:
+                for path, text in zip(sample_paths, captions, strict=True):
+                    logger.info(f"{path}: {text}")
+
+            if args.dry_run is False:
+                # Empty captions are not valid training samples
+                samples = [
+                    (path, text) for path, text in zip(sample_paths, captions, strict=True) if len(text.strip()) > 0
+                ]
+                num_empty += len(captions) - len(samples)
+                save_captions(
+                    captions_path, [path for path, _ in samples], [text for _, text in samples], append=append
+                )
+                append = True
 
     if num_empty > 0:
         logger.warning(f"Skipped {num_empty:,} empty captions")
@@ -209,6 +249,8 @@ def get_args_parser() -> argparse.ArgumentParser:
             "data/validation_eu-common_packed\n"
             "python -m birder_clip.scripts.caption -n laion_mammut_vit_l14_openclip_legacy --gpu --amp "
             "--amp-dtype bfloat16 --num-beams 3 --suffix raw_data data/raw_data\n"
+            "python -m birder_clip.scripts.caption -n laion_coca_vit_l14_openclip_legacy --gpu --num-beams 6 "
+            "--min-new-tokens 4 --max-new-tokens 29 --repetition-penalty 1.2 data/flickr30k\n"
         ),
         formatter_class=cli.ArgumentHelpFormatter,
     )
@@ -270,6 +312,9 @@ def get_args_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--naflex", default=False, action="store_true", help="use native aspect-ratio inference")
     parser.add_argument(
+        "--min-new-tokens", type=int, metavar="N", help="minimum number of generated tokens per caption"
+    )
+    parser.add_argument(
         "--max-new-tokens",
         type=int,
         metavar="N",
@@ -278,6 +323,24 @@ def get_args_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--num-beams", type=int, default=1, metavar="N", help="number of beams for beam search, 1 for greedy decoding"
     )
+    parser.add_argument("--repetition-penalty", type=float, help="repetition penalty, 1.0 for no penalty")
+    parser.add_argument(
+        "--temperature",
+        type=float,
+        help="sample with this temperature instead of greedy decoding (samples within beam search if --num-beams > 1)",
+    )
+    parser.add_argument(
+        "--top-k",
+        type=int,
+        metavar="N",
+        help="sample from the N most likely tokens, 0 to disable (defaults to 50 when sampling)",
+    )
+    parser.add_argument(
+        "--top-p",
+        type=float,
+        help="sample from the smallest token set whose cumulative probability reaches this value (nucleus sampling)",
+    )
+    parser.add_argument("--seed", type=int, help="random seed (affects --shuffle and sampling)")
     parser.add_argument("--batch-size", type=int, default=32, metavar="N", help="the batch size")
     parser.add_argument(
         "--img-loader",
@@ -303,6 +366,8 @@ def get_args_parser() -> argparse.ArgumentParser:
     parser.add_argument("--shuffle", default=False, action="store_true", help="caption samples in random order")
     parser.add_argument("--prefix", type=str, help="add prefix to output file")
     parser.add_argument("--suffix", type=str, help="add suffix to output file")
+    parser.add_argument("--print-captions", default=False, action="store_true", help="log each generated caption")
+    parser.add_argument("--dry-run", default=False, action="store_true", help="skip saving captions to file")
     parser.add_argument("--gpu", default=False, action="store_true", help="use gpu")
     parser.add_argument("--gpu-id", type=int, metavar="ID", help="gpu id to use")
     parser.add_argument("--mps", default=False, action="store_true", help="use mps (Metal Performance Shaders) device")
@@ -325,10 +390,20 @@ def validate_args(args: argparse.Namespace) -> None:
             raise cli.ValidationError("--text-encoder-config cannot be used with this network, it has no text encoder")
     if args.center_crop > 1 or args.center_crop <= 0.0:
         raise cli.ValidationError(f"--center-crop must be in range of (0, 1.0], got {args.center_crop}")
+    if args.min_new_tokens is not None and args.min_new_tokens <= 0:
+        raise cli.ValidationError("--min-new-tokens must be positive")
     if args.max_new_tokens is not None and args.max_new_tokens <= 0:
         raise cli.ValidationError("--max-new-tokens must be positive")
     if args.num_beams <= 0:
         raise cli.ValidationError("--num-beams must be positive")
+    if args.repetition_penalty is not None and args.repetition_penalty <= 0.0:
+        raise cli.ValidationError("--repetition-penalty must be positive")
+    if args.temperature is not None and args.temperature <= 0.0:
+        raise cli.ValidationError("--temperature must be positive")
+    if args.top_k is not None and args.top_k < 0:
+        raise cli.ValidationError("--top-k cannot be negative")
+    if args.top_p is not None and (args.top_p > 1 or args.top_p <= 0.0):
+        raise cli.ValidationError(f"--top-p must be in range of (0, 1.0], got {args.top_p}")
 
     reserved_model_config_keys = lib.get_reserved_model_config_keys(args.model_config)
     if len(reserved_model_config_keys) > 0:
@@ -368,7 +443,7 @@ def main() -> None:
     args = parser.parse_args()
     validate_args(args)
 
-    if birder_settings.RESULTS_DIR.exists() is False:
+    if args.dry_run is False and birder_settings.RESULTS_DIR.exists() is False:
         logger.info(f"Creating {birder_settings.RESULTS_DIR} directory...")
         birder_settings.RESULTS_DIR.mkdir(parents=True)
 

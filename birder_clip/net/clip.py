@@ -251,7 +251,7 @@ registry.register_model_config(
     },
 )
 
-# LAION CLIP - laion/CLIP-convnext_base_w-laion2B-s13B-b82K
+# LAION CLIP - laion/CLIP-convnext_base_w_320-laion_aesthetic-s13B-b82K
 registry.register_model_config(
     "laion_clip_convnext_v1_base",
     CLIP,
@@ -791,7 +791,7 @@ registry.register_model_config(
 # Weights
 ####################
 
-registry.register_weights(  # OpenAI CLIP: https://arxiv.org/abs/2103.00020
+registry.register_weights(  # OpenAI CLIP - https://arxiv.org/abs/2103.00020
     "openai_clip_vit_b16",
     {
         "url": "https://huggingface.co/birder-project/openai_clip_vit_b16/resolve/main",
@@ -810,7 +810,7 @@ registry.register_weights(  # OpenAI CLIP: https://arxiv.org/abs/2103.00020
         "net": {"network": "openai_clip_vit_b16"},
     },
 )
-registry.register_weights(  # OpenAI CLIP: https://arxiv.org/abs/2103.00020
+registry.register_weights(  # OpenAI CLIP - https://arxiv.org/abs/2103.00020
     "openai_clip_vit_l14",
     {
         "url": "https://huggingface.co/birder-project/openai_clip_vit_l14/resolve/main",
@@ -827,6 +827,63 @@ registry.register_weights(  # OpenAI CLIP: https://arxiv.org/abs/2103.00020
             },
         },
         "net": {"network": "openai_clip_vit_l14"},
+    },
+)
+registry.register_weights(  # LAION CLIP - https://arxiv.org/abs/2210.08402
+    "laion_clip_vit_l14",
+    {
+        "url": "https://huggingface.co/birder-project/laion_clip_vit_l14/resolve/main",
+        "description": (
+            "ViT L/14 image-text model pretrained by LAION using CLIP on LAION-2B. "
+            "Converted to the Birder CLIP format without additional training"
+        ),
+        "resolution": (224, 224),
+        "context_length": 77,
+        "formats": {
+            "pt": {
+                "file_size": 1631.4,
+                "sha256": "2081c1c3887e6923abcc42100effc0e15fe2ac19a52814dfc926d28cfb9274f5",
+            },
+        },
+        "net": {"network": "laion_clip_vit_l14"},
+    },
+)
+registry.register_weights(  # LAION CLIP - https://arxiv.org/abs/2210.08402
+    "laion_clip_vit_h14",
+    {
+        "url": "https://huggingface.co/birder-project/laion_clip_vit_h14/resolve/main",
+        "description": (
+            "ViT H/14 image-text model pretrained by LAION using CLIP on LAION-2B. "
+            "Converted to the Birder CLIP format without additional training"
+        ),
+        "resolution": (224, 224),
+        "context_length": 77,
+        "formats": {
+            "pt": {
+                "file_size": 3762.0,
+                "sha256": "84b59a96d63eccd0989ba5b993aacf122d6a0f05be851bbdb80a90decda6ddee",
+            },
+        },
+        "net": {"network": "laion_clip_vit_h14"},
+    },
+)
+registry.register_weights(  # LAION CLIP - https://arxiv.org/abs/2210.08402
+    "laion_clip_convnext_v1_base",
+    {
+        "url": "https://huggingface.co/birder-project/laion_clip_convnext_v1_base/resolve/main",
+        "description": (
+            "ConvNeXt v1 Base image-text model pretrained by LAION using CLIP on LAION-Aesthetic. "
+            "Converted to the Birder CLIP format without additional training"
+        ),
+        "resolution": (320, 320),
+        "context_length": 77,
+        "formats": {
+            "pt": {
+                "file_size": 684.5,
+                "sha256": "556265bfccbd549402ae89c8cb1e20bdd8e27b6860ba9734c0537caf8d1ac12f",
+            },
+        },
+        "net": {"network": "laion_clip_convnext_v1_base"},
     },
 )
 registry.register_weights(  # PE-Core - https://arxiv.org/abs/2504.13181

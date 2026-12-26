@@ -13,7 +13,6 @@ base_model:
 # Model Card for openai_clip_vit_b16
 
 A ViT B/16 image-text model from the original OpenAI CLIP model by Radford et al., converted to the Birder CLIP format for zero-shot image classification and image-text retrieval.
-This version preserves the original model weights and architecture, including both the image and text encoders and their projection layers.
 
 See: <https://huggingface.co/openai/clip-vit-base-patch16> and <https://github.com/openai/CLIP> for further details.
 

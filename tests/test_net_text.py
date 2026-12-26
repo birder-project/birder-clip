@@ -343,6 +343,47 @@ class TestTextNetworks(unittest.TestCase):
 
         torch.testing.assert_close(features, padded_features)
 
+    def test_text_dual_mode_decoder_rope(self) -> None:
+        net = registry.text_decoder_factory(
+            "dual_mode_decoder",
+            config={
+                "vocab_size": TEST_VOCAB_SIZE,
+                "hidden_dim": 192,
+                "num_heads": 3,
+                "num_layers": 2,
+                "text_mask_mode": "eos",
+                "eos_token_id": 9,
+                "abs_pos_embed": False,
+                "rope": True,
+            },
+            context_length=TEST_CONTEXT_LENGTH,
+        )
+        net.eval()
+        self.assertIsNone(net.pos_embedding)
+
+        # Trimming the padding does not change the contrastive embedding, nor the caption logits of earlier positions
+        text = torch.tensor([[1, 0, 2, 9, 0, 0, 0, 0]])
+        image_tokens = torch.rand(1, 6, net.kv_dim)
+        with torch.inference_mode():
+            embedding = net.forward_contrastive(text)
+            logits = net(text, image_tokens)
+            trimmed_embedding = net.forward_contrastive(text[:, :4])
+            trimmed_logits = net(text[:, :4], image_tokens)
+
+        torch.testing.assert_close(embedding, trimmed_embedding)
+        torch.testing.assert_close(logits[:, :4], trimmed_logits)
+
+        # Rotary positions are absolute, adjusting the context length resizes the table only
+        for context_length in (TEST_CONTEXT_LENGTH - 4, TEST_CONTEXT_LENGTH + 4):
+            net.adjust_context_length(context_length)
+            self.assertEqual(net.rope.pos_embed.size(0), context_length)
+            with torch.inference_mode():
+                adjusted_embedding = net.forward_contrastive(text[:, :4])
+                adjusted_logits = net(text[:, :4], image_tokens)
+
+            torch.testing.assert_close(embedding, adjusted_embedding)
+            torch.testing.assert_close(trimmed_logits, adjusted_logits)
+
     def test_text_visual_causal_text_decoder_forward(self) -> None:
         net = registry.text_decoder_factory(
             "visual_causal_text_decoder",
@@ -385,3 +426,53 @@ class TestTextNetworks(unittest.TestCase):
 
         self.assertSequenceEqual(logits.shape, (2, 4, TEST_VOCAB_SIZE))
         self.assertTrue(torch.isfinite(logits).all())
+
+    def test_text_visual_causal_text_decoder_rope(self) -> None:
+        net = registry.text_decoder_factory(
+            "visual_causal_text_decoder",
+            config={
+                "vocab_size": TEST_VOCAB_SIZE,
+                "hidden_dim": 192,
+                "num_heads": 3,
+                "num_layers": 2,
+                "abs_pos_embed": False,
+                "rope": True,
+                "prefix_attention": True,
+                "shift_input_tokens": True,
+            },
+            context_length=TEST_CONTEXT_LENGTH,
+        )
+        net.eval()
+        self.assertIsNone(net.pos_embedding)
+
+        # Image tokens are unrotated, their order and masked padding do not change the text logits
+        text = torch.randint(0, TEST_VOCAB_SIZE, (2, TEST_CONTEXT_LENGTH))
+        image_tokens = torch.rand(2, 6, net.kv_dim)
+        padded_image_tokens = torch.concat([image_tokens, torch.rand(2, 3, net.kv_dim)], dim=1)
+        image_valid_mask = torch.tensor([[True] * 6 + [False] * 3] * 2)
+        with torch.inference_mode():
+            logits = net(text, image_tokens)
+            flipped_logits = net(text, image_tokens.flip(1))
+            padded_logits = net(text, padded_image_tokens, image_valid_mask=image_valid_mask)
+            trimmed_logits = net(text[:, :4], image_tokens)
+
+        torch.testing.assert_close(logits, flipped_logits)
+        torch.testing.assert_close(logits, padded_logits)
+        torch.testing.assert_close(logits[:, :3], trimmed_logits)
+
+        # Rotary positions are absolute, adjusting the context length resizes the table only
+        for context_length in (TEST_CONTEXT_LENGTH - 4, TEST_CONTEXT_LENGTH + 4):
+            net.adjust_context_length(context_length)
+            self.assertEqual(net.rope.pos_embed.size(0), context_length)
+            with torch.inference_mode():
+                adjusted_logits = net(text[:, :4], image_tokens)
+
+            torch.testing.assert_close(trimmed_logits, adjusted_logits)
+
+        # The first text position is unrotated, later positions are affected by RoPE
+        net.rope = None
+        with torch.inference_mode():
+            no_rope_logits = net(text, image_tokens)
+
+        torch.testing.assert_close(logits[:, 0], no_rope_logits[:, 0])
+        self.assertFalse(torch.allclose(logits[:, 1:], no_rope_logits[:, 1:]))

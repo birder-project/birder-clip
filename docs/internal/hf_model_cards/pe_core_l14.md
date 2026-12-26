@@ -13,7 +13,6 @@ base_model:
 # Model Card for pe_core_l14
 
 A RoPEi ViT L/14 image-text model from PE-Core by Bolya et al., converted to the Birder CLIP format for zero-shot image classification and image-text retrieval.
-This version preserves the original model weights and architecture, including the image encoder with attention pooling, the text encoder and their projection layers.
 
 See: <https://huggingface.co/facebook/PE-Core-L14-336> and <https://github.com/facebookresearch/perception_models> for further details.
 

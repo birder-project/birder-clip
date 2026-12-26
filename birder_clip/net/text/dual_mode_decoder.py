@@ -18,6 +18,8 @@ from typing import ClassVar
 from typing import Optional
 
 import torch
+from birder.layers import FFN
+from birder.layers import SwiGLU_FFN
 from birder.layers.activations import get_activation_module
 from birder.net.base import stochastic_depth_rates
 from torch import nn
@@ -28,6 +30,7 @@ from birder_clip.net.text.base import DualModeTextDecoderBaseNet
 from birder_clip.net.text.base import adjust_position_embedding
 from birder_clip.net.text.conditioned_decoder import CrossAttentionBlock
 from birder_clip.net.text.encoder import EncoderBlock
+from birder_clip.net.text.rope import RoPE1d
 from birder_clip.tokenizers.base import TextMaskModeType
 from birder_clip.tokenizers.base import text_valid_mask
 
@@ -50,7 +53,10 @@ class DualModeDecoderBlock(nn.Module):
         layer_scale_init_value: Optional[float] = None,
         norm_layer: Callable[..., nn.Module] = nn.LayerNorm,
         norm_layer_eps: float = 1e-5,
+        mlp_layer: Callable[..., nn.Module] = FFN,
+        mlp_bias: bool = True,
         qkv_bias: bool = True,
+        attn_proj_bias: bool = True,
         qk_norm: bool = False,
     ) -> None:
         super().__init__()
@@ -65,7 +71,10 @@ class DualModeDecoderBlock(nn.Module):
             layer_scale_init_value=layer_scale_init_value,
             norm_layer=norm_layer,
             norm_layer_eps=norm_layer_eps,
+            mlp_layer=mlp_layer,
+            mlp_bias=mlp_bias,
             qkv_bias=qkv_bias,
+            attn_proj_bias=attn_proj_bias,
             qk_norm=qk_norm,
         )
         if cross_attention is True:
@@ -79,7 +88,10 @@ class DualModeDecoderBlock(nn.Module):
                 layer_scale_init_value=layer_scale_init_value,
                 norm_layer=norm_layer,
                 norm_layer_eps=norm_layer_eps,
+                mlp_layer=mlp_layer,
+                mlp_bias=mlp_bias,
                 qkv_bias=qkv_bias,
+                attn_proj_bias=attn_proj_bias,
                 qk_norm=qk_norm,
             )
         else:
@@ -89,10 +101,11 @@ class DualModeDecoderBlock(nn.Module):
         self,
         x: torch.Tensor,
         attn_mask: Optional[torch.Tensor] = None,
+        rope: Optional[torch.Tensor] = None,
         image_tokens: Optional[torch.Tensor] = None,
         cross_attn_mask: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
-        x = self.self_attn(x, attn_mask=attn_mask)
+        x = self.self_attn(x, attn_mask=attn_mask, rope=rope)
         if self.cross_attn is not None and image_tokens is not None:
             x = self.cross_attn(x, image_tokens, cross_attn_mask=cross_attn_mask)
 
@@ -111,11 +124,14 @@ class DualModeDecoder(nn.Module):
         dpr: list[float],
         cross_attn_ratio: int,
         qkv_bias: bool = True,
+        attn_proj_bias: bool = True,
         qk_norm: bool = False,
         activation_layer: Callable[..., nn.Module] = nn.GELU,
         layer_scale_init_value: Optional[float] = None,
         norm_layer: Callable[..., nn.Module] = nn.LayerNorm,
         norm_layer_eps: float = 1e-5,
+        mlp_layer: Callable[..., nn.Module] = FFN,
+        mlp_bias: bool = True,
     ) -> None:
         super().__init__()
         self.grad_checkpointing = False
@@ -138,7 +154,10 @@ class DualModeDecoder(nn.Module):
                     layer_scale_init_value=layer_scale_init_value,
                     norm_layer=norm_layer,
                     norm_layer_eps=norm_layer_eps,
+                    mlp_layer=mlp_layer,
+                    mlp_bias=mlp_bias,
                     qkv_bias=qkv_bias,
+                    attn_proj_bias=attn_proj_bias,
                     qk_norm=qk_norm,
                 )
                 for i in range(num_layers)
@@ -175,6 +194,7 @@ class DualModeDecoder(nn.Module):
         self,
         x: torch.Tensor,
         attn_mask: Optional[torch.Tensor] = None,
+        rope: Optional[torch.Tensor] = None,
         image_tokens: Optional[torch.Tensor] = None,
         cross_attn_mask: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
@@ -185,7 +205,9 @@ class DualModeDecoder(nn.Module):
                 segments = min(self.grad_checkpointing_segments, len(self.block))
 
             blocks = tuple(
-                partial(block, attn_mask=attn_mask, image_tokens=image_tokens, cross_attn_mask=cross_attn_mask)
+                partial(
+                    block, attn_mask=attn_mask, rope=rope, image_tokens=image_tokens, cross_attn_mask=cross_attn_mask
+                )
                 for block in self.block
             )
             return checkpoint_sequential(
@@ -197,7 +219,7 @@ class DualModeDecoder(nn.Module):
             )
 
         for b in self.block:
-            x = b(x, attn_mask=attn_mask, image_tokens=image_tokens, cross_attn_mask=cross_attn_mask)
+            x = b(x, attn_mask=attn_mask, rope=rope, image_tokens=image_tokens, cross_attn_mask=cross_attn_mask)
 
         return x
 
@@ -226,14 +248,20 @@ class DualModeTextDecoder(DualModeTextDecoderBaseNet):
         dropout: float = self.config.get("dropout", 0.0)
         attention_dropout: float = self.config.get("attention_dropout", 0.0)
         drop_path_rate: float = self.config.get("drop_path_rate", 0.0)
+        abs_pos_embed: bool = self.config.get("abs_pos_embed", True)
+        rope: bool = self.config.get("rope", False)
+        rope_temperature: float = self.config.get("rope_temperature", 10000.0)
         cross_attn_ratio: int = self.config.get("cross_attn_ratio", 2)
         text_mask_mode: TextMaskModeType = self.config.get("text_mask_mode", "pad")
         pad_token_id: Optional[int] = self.config.get("pad_token_id", 0)
         eos_token_id: Optional[int] = self.config.get("eos_token_id", 49407)
         norm_layer_type: str = self.config.get("norm_layer_type", "LayerNorm")
         norm_layer_eps: float = self.config.get("norm_layer_eps", 1e-5)
-        act_layer_type: str = self.config.get("act_layer_type", "gelu")
+        mlp_layer_type: str = self.config.get("mlp_layer_type", "FFN")
+        act_layer_type: Optional[str] = self.config.get("act_layer_type", None)  # Default according to mlp type
         qkv_bias: bool = self.config.get("qkv_bias", True)
+        attn_proj_bias: bool = self.config.get("attn_proj_bias", True)
+        mlp_bias: bool = self.config.get("mlp_bias", True)
         qk_norm: bool = self.config.get("qk_norm", False)
         layer_scale_init_value: Optional[float] = self.config.get("layer_scale_init_value", None)
 
@@ -257,6 +285,18 @@ class DualModeTextDecoder(DualModeTextDecoderBaseNet):
         else:
             raise ValueError(f"Unknown norm_layer_type '{norm_layer_type}'")
 
+        if mlp_layer_type == "FFN":
+            mlp_layer = FFN
+            act_layer = nn.GELU
+        elif mlp_layer_type == "SwiGLU_FFN":
+            mlp_layer = SwiGLU_FFN
+            act_layer = nn.SiLU
+        else:
+            raise ValueError(f"Unknown mlp_layer_type '{mlp_layer_type}'")
+
+        if act_layer_type is not None:
+            act_layer = get_activation_module(act_layer_type)
+
         torch._assert(hidden_dim % num_heads == 0, "Hidden dim indivisible by num heads!")
 
         self.vocab_size = vocab_size
@@ -269,7 +309,16 @@ class DualModeTextDecoder(DualModeTextDecoderBaseNet):
         self.eos_token_id = eos_token_id
 
         self.token_embedding = nn.Embedding(vocab_size, hidden_dim)
-        self.pos_embedding = nn.Parameter(torch.empty(1, self.context_length, hidden_dim))
+        if abs_pos_embed is True:
+            self.pos_embedding = nn.Parameter(torch.empty(1, self.context_length, hidden_dim))
+        else:
+            self.pos_embedding = None
+
+        if rope is False:
+            self.rope = None
+        else:
+            self.rope = RoPE1d(hidden_dim // num_heads, temperature=rope_temperature, seq_len=self.context_length)
+
         self.image_projection = nn.Linear(kv_dim, hidden_dim, bias=False)
 
         dpr = stochastic_depth_rates(drop_path_rate, num_layers)
@@ -283,11 +332,14 @@ class DualModeTextDecoder(DualModeTextDecoderBaseNet):
             dpr,
             cross_attn_ratio,
             qkv_bias=qkv_bias,
+            attn_proj_bias=attn_proj_bias,
             qk_norm=qk_norm,
-            activation_layer=get_activation_module(act_layer_type),
+            activation_layer=act_layer,
             layer_scale_init_value=layer_scale_init_value,
             norm_layer=norm_layer,
             norm_layer_eps=norm_layer_eps,
+            mlp_layer=mlp_layer,
+            mlp_bias=mlp_bias,
         )
         self.norm = norm_layer(hidden_dim, eps=norm_layer_eps)
         self.lm_head = nn.Linear(hidden_dim, vocab_size, bias=False)
@@ -298,9 +350,11 @@ class DualModeTextDecoder(DualModeTextDecoderBaseNet):
             self.text_projection = nn.Identity()
             self.embedding_size = hidden_dim
 
-        # Weights initialization
+        # Weight initialization
         nn.init.normal_(self.token_embedding.weight, std=0.02)
-        nn.init.normal_(self.pos_embedding, std=0.01)
+        if self.pos_embedding is not None:
+            nn.init.normal_(self.pos_embedding, std=0.01)
+
         nn.init.normal_(self.image_projection.weight, std=kv_dim**-0.5)
 
         proj_std = (self.hidden_dim**-0.5) * ((2 * self.num_layers) ** -0.5)
@@ -309,14 +363,25 @@ class DualModeTextDecoder(DualModeTextDecoderBaseNet):
         for block in self.decoder.block:
             nn.init.normal_(block.self_attn.attn.qkv.weight, std=attn_std)
             nn.init.normal_(block.self_attn.attn.proj.weight, std=proj_std)
-            nn.init.normal_(block.self_attn.mlp[0].weight, std=fc_std)
-            nn.init.normal_(block.self_attn.mlp[3].weight, std=proj_std)
+            if isinstance(block.self_attn.mlp, SwiGLU_FFN):
+                nn.init.normal_(block.self_attn.mlp.fc1_g.weight, std=fc_std)
+                nn.init.normal_(block.self_attn.mlp.fc1_x.weight, std=fc_std)
+                nn.init.normal_(block.self_attn.mlp.fc2.weight, std=proj_std)
+            else:
+                nn.init.normal_(block.self_attn.mlp[0].weight, std=fc_std)
+                nn.init.normal_(block.self_attn.mlp[3].weight, std=proj_std)
+
             if block.cross_attn is not None:
                 nn.init.normal_(block.cross_attn.attn.q.weight, std=attn_std)
                 nn.init.normal_(block.cross_attn.attn.kv.weight, std=attn_std)
                 nn.init.normal_(block.cross_attn.attn.proj.weight, std=proj_std)
-                nn.init.normal_(block.cross_attn.mlp[0].weight, std=fc_std)
-                nn.init.normal_(block.cross_attn.mlp[3].weight, std=proj_std)
+                if isinstance(block.cross_attn.mlp, SwiGLU_FFN):
+                    nn.init.normal_(block.cross_attn.mlp.fc1_g.weight, std=fc_std)
+                    nn.init.normal_(block.cross_attn.mlp.fc1_x.weight, std=fc_std)
+                    nn.init.normal_(block.cross_attn.mlp.fc2.weight, std=proj_std)
+                else:
+                    nn.init.normal_(block.cross_attn.mlp[0].weight, std=fc_std)
+                    nn.init.normal_(block.cross_attn.mlp[3].weight, std=proj_std)
 
         nn.init.normal_(self.lm_head.weight, std=self.hidden_dim**-0.5)
         if isinstance(self.text_projection, nn.Linear):
@@ -343,7 +408,10 @@ class DualModeTextDecoder(DualModeTextDecoderBaseNet):
 
     def _embed(self, text: torch.Tensor) -> torch.Tensor:
         x = self.token_embedding(text)
-        return x + self.pos_embedding[:, : x.size(1), :].to(dtype=x.dtype)
+        if self.pos_embedding is not None:
+            x = x + self.pos_embedding[:, : x.size(1), :].to(dtype=x.dtype)
+
+        return x
 
     def _valid_mask(self, text: torch.Tensor) -> Optional[torch.Tensor]:
         if self.pad_token_id is None:
@@ -358,7 +426,12 @@ class DualModeTextDecoder(DualModeTextDecoderBaseNet):
         attn_mask = valid_mask[:, None, None, :] if valid_mask is not None else None
 
         x = self._embed(text)
-        x = self.decoder(x, attn_mask=attn_mask)
+        if self.rope is not None:
+            rope = self.rope.get_pos_embed(x.size(1))
+        else:
+            rope = None
+
+        x = self.decoder(x, attn_mask=attn_mask, rope=rope)
         x = self.norm(x)
 
         return x
@@ -383,8 +456,13 @@ class DualModeTextDecoder(DualModeTextDecoderBaseNet):
         cross_attn_mask = image_valid_mask[:, None, None, :] if image_valid_mask is not None else None
 
         x = self._embed(text)
+        if self.rope is not None:
+            rope = self.rope.get_pos_embed(seq_len)
+        else:
+            rope = None
+
         image_tokens = self.image_projection(image_tokens)
-        x = self.decoder(x, attn_mask=attn_mask, image_tokens=image_tokens, cross_attn_mask=cross_attn_mask)
+        x = self.decoder(x, attn_mask=attn_mask, rope=rope, image_tokens=image_tokens, cross_attn_mask=cross_attn_mask)
         x = self.norm(x)
 
         return x
@@ -397,7 +475,31 @@ class DualModeTextDecoder(DualModeTextDecoderBaseNet):
             return
 
         super().adjust_context_length(new_context_length)
-        self.pos_embedding = nn.Parameter(adjust_position_embedding(self.pos_embedding, new_context_length))
+
+        if self.pos_embedding is not None:
+            with torch.no_grad():
+                pos_embedding = adjust_position_embedding(self.pos_embedding, new_context_length)
+
+            self.pos_embedding = nn.Parameter(pos_embedding, requires_grad=self.pos_embedding.requires_grad)
+
+        if self.rope is not None:
+            self.rope.set_seq_len(new_context_length)
 
 
 registry.register_model_config("dual_mode_decoder", DualModeTextDecoder, config={})
+registry.register_model_config(
+    "dual_mode_decoder_rope",
+    DualModeTextDecoder,
+    config={
+        "mlp_dim": 1408,
+        "abs_pos_embed": False,
+        "rope": True,
+        "text_mask_mode": "eos",
+        "norm_layer_type": "RMSNorm",
+        "mlp_layer_type": "SwiGLU_FFN",
+        "qkv_bias": False,
+        "attn_proj_bias": False,
+        "mlp_bias": False,
+        "qk_norm": True,
+    },
+)

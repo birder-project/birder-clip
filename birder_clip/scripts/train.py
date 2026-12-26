@@ -78,6 +78,7 @@ from birder_clip.net import CoCa
 from birder_clip.net import MaMMUT
 from birder_clip.net.base import CaptionGeneratorMixin
 from birder_clip.net.base import get_image_text_signature
+from birder_clip.net.text import HFTextEncoder
 from birder_clip.net.text import TransformerEncoder
 from birder_clip.tokenizers import Tokenizer
 from birder_clip.tokenizers import get_tokenizer
@@ -299,6 +300,13 @@ def train(args: argparse.Namespace) -> None:
                 pretrained_image_encoder.reset_classifier(net.embedding_size)
 
             net.image_encoder = pretrained_image_encoder
+
+        if args.text_encoder_pretrained is True:
+            if not isinstance(net.text_encoder, HFTextEncoder):
+                raise cli.ValidationError("--text-encoder-pretrained requires a Hugging Face text encoder")
+
+            logger.info(f"Loading pretrained text encoder from {net.text_encoder.source}")
+            net.text_encoder.load_pretrained()
 
     if args.loss in ("clip", "siglip"):
         assert isinstance(net, CLIP)
@@ -1454,6 +1462,8 @@ def validate_args(args: argparse.Namespace) -> None:
     if registry.all_nets[args.network.lower()].has_text_encoder is False:
         if args.text_encoder is not None:
             raise cli.ValidationError("--text-encoder cannot be used with this network, it has no text encoder")
+        if args.text_encoder_pretrained is True:
+            raise cli.ValidationError("--text-encoder-pretrained requires a network with a text encoder")
         if args.text_encoder_config is not None:
             raise cli.ValidationError("--text-encoder-config cannot be used with this network, it has no text encoder")
 
@@ -1461,6 +1471,10 @@ def validate_args(args: argparse.Namespace) -> None:
         raise cli.ValidationError("--image-encoder-pretrained cannot be used with --resume-epoch")
     if args.pretrained is True and args.image_encoder_pretrained is not None:
         raise cli.ValidationError("--image-encoder-pretrained cannot be used with --pretrained")
+    if args.text_encoder_pretrained is True and args.resume_epoch is not None:
+        raise cli.ValidationError("--text-encoder-pretrained cannot be used with --resume-epoch")
+    if args.pretrained is True and args.text_encoder_pretrained is True:
+        raise cli.ValidationError("--text-encoder-pretrained cannot be used with --pretrained")
 
     if args.embed_dim is not None and args.embed_dim <= 0:
         raise cli.ValidationError("--embed-dim must be positive")

@@ -83,7 +83,7 @@ class Attention(nn.Module):
         norm_layer_eps: float = 1e-5,
     ) -> None:
         super().__init__()
-        torch._assert(dim % num_heads == 0, "Dim should be divisible by num_heads")
+        assert dim % num_heads == 0, "dim should be divisible by num_heads"
 
         self.is_causal = False
         self.num_heads = num_heads
@@ -486,7 +486,7 @@ class TransformerEncoder(TextEncoderBaseNet):
         self.text_projection = nn.Linear(hidden_dim, output_dim, bias=proj_bias)
         self.embedding_size = output_dim
 
-        # Weights initialization
+        # Weight initialization
         nn.init.normal_(self.token_embedding.weight, std=0.02)
         if self.pos_embedding is not None:
             nn.init.normal_(self.pos_embedding, std=0.01)
@@ -623,7 +623,7 @@ class TransformerEncoder(TextEncoderBaseNet):
                 else:
                     pos_embedding = adjust_position_embedding(self.pos_embedding, new_context_length)
 
-            self.pos_embedding = nn.Parameter(pos_embedding)
+            self.pos_embedding = nn.Parameter(pos_embedding, requires_grad=self.pos_embedding.requires_grad)
 
         if self.rope is not None:
             self.rope.set_seq_len(new_context_length)

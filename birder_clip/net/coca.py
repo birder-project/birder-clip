@@ -203,7 +203,7 @@ class CoCa(BaseNet, CaptionGeneratorMixin, ZeroShotMixin):
         self.embedding_size = embed_dim
         self.tokenizer_name = tokenizer_name
 
-        # Weights initialization
+        # Weight initialization
         if isinstance(self.visual_projection, nn.Linear):
             nn.init.normal_(self.visual_projection.weight, std=self.visual_projection.in_features**-0.5)
 
@@ -507,6 +507,24 @@ registry.register_model_config(
         },
         "decoder": {
             "network": "conditioned_decoder",
+        },
+    },
+)
+registry.register_model_config(
+    "coca_rope",
+    CoCa,
+    config={
+        "text": {
+            "network": "transformer_encoder_rope_ap",
+            "config": {
+                "causal_mask": True,
+                "class_token": True,
+                "norm_after_pool": True,
+                "pool_type": "last",
+            },
+        },
+        "decoder": {
+            "network": "conditioned_decoder_swiglu",
         },
     },
 )

@@ -56,7 +56,9 @@ class OpenVisionTokenizer:
 
             body_token_ids.append(token_id)
 
-        return self.tokenizer.decode(body_token_ids, skip_special_tokens=True).strip()  # type: ignore[union-attr]
+        return self.tokenizer.decode(  # type: ignore[union-attr]
+            body_token_ids, skip_special_tokens=True, clean_up_tokenization_spaces=True
+        ).strip()
 
     def __call__(self, texts: str | list[str], context_length: Optional[int] = None) -> torch.LongTensor:
         if isinstance(texts, str):

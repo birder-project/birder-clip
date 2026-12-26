@@ -26,6 +26,12 @@ def add_model_args(parser: argparse.ArgumentParser) -> None:
         help="pretrained Birder image model weights path to load into the image encoder",
     )
     parser.add_argument("--text-encoder", type=str, help="the text encoder to use")
+    parser.add_argument(
+        "--text-encoder-pretrained",
+        default=False,
+        action="store_true",
+        help="initialize the Hugging Face text encoder with pretrained weights from its configured source",
+    )
     parser.add_argument("--text-decoder", type=str, help="the text decoder to use")
     parser.add_argument("--embed-dim", type=int, metavar="N", help="shared image-text embedding dimension")
     parser.add_argument("--tokenizer", type=str, help="the tokenizer to use")

@@ -3,6 +3,8 @@ from typing import ClassVar
 from typing import Optional
 
 import torch
+from birder.layers import FFN
+from birder.layers import SwiGLU_FFN
 from birder.layers.activations import get_activation_module
 from birder.net.base import stochastic_depth_rates
 from torch import nn
@@ -11,6 +13,7 @@ from birder_clip.model_registry import registry
 from birder_clip.net.text.base import VisualCausalTextDecoderBaseNet
 from birder_clip.net.text.base import adjust_position_embedding
 from birder_clip.net.text.encoder import Encoder
+from birder_clip.net.text.rope import RoPE1d
 
 
 class VisualCausalTextDecoder(VisualCausalTextDecoderBaseNet):
@@ -20,7 +23,6 @@ class VisualCausalTextDecoder(VisualCausalTextDecoderBaseNet):
         super().__init__(config=config, context_length=context_length)
         assert self.config is not None, "must set config"
 
-        pos_embedding: bool = self.config.get("pos_embedding", True)
         vocab_size: int = self.config.get("vocab_size", 32000)
         hidden_dim: int = self.config.get("hidden_dim", 768)
         num_heads: int = self.config.get("num_heads", 12)
@@ -30,10 +32,16 @@ class VisualCausalTextDecoder(VisualCausalTextDecoderBaseNet):
         dropout: float = self.config.get("dropout", 0.0)
         attention_dropout: float = self.config.get("attention_dropout", 0.0)
         drop_path_rate: float = self.config.get("drop_path_rate", 0.0)
+        abs_pos_embed: bool = self.config.get("abs_pos_embed", True)
+        rope: bool = self.config.get("rope", False)
+        rope_temperature: float = self.config.get("rope_temperature", 10000.0)
         norm_layer_type: str = self.config.get("norm_layer_type", "LayerNorm")
         norm_layer_eps: float = self.config.get("norm_layer_eps", 1e-5)
-        act_layer_type: str = self.config.get("act_layer_type", "gelu")
+        mlp_layer_type: str = self.config.get("mlp_layer_type", "FFN")
+        act_layer_type: Optional[str] = self.config.get("act_layer_type", None)  # Default according to mlp type
         qkv_bias: bool = self.config.get("qkv_bias", True)
+        attn_proj_bias: bool = self.config.get("attn_proj_bias", True)
+        mlp_bias: bool = self.config.get("mlp_bias", True)
         qk_norm: bool = self.config.get("qk_norm", False)
         pre_norm: bool = self.config.get("pre_norm", False)
         prefix_attention: bool = self.config.get("prefix_attention", False)
@@ -49,6 +57,18 @@ class VisualCausalTextDecoder(VisualCausalTextDecoderBaseNet):
         else:
             raise ValueError(f"Unknown norm_layer_type '{norm_layer_type}'")
 
+        if mlp_layer_type == "FFN":
+            mlp_layer = FFN
+            act_layer = nn.GELU
+        elif mlp_layer_type == "SwiGLU_FFN":
+            mlp_layer = SwiGLU_FFN
+            act_layer = nn.SiLU
+        else:
+            raise ValueError(f"Unknown mlp_layer_type '{mlp_layer_type}'")
+
+        if act_layer_type is not None:
+            act_layer = get_activation_module(act_layer_type)
+
         torch._assert(hidden_dim % num_heads == 0, "Hidden dim indivisible by num heads!")
 
         self.vocab_size = vocab_size
@@ -60,10 +80,15 @@ class VisualCausalTextDecoder(VisualCausalTextDecoderBaseNet):
         self.shift_input_tokens = shift_input_tokens
 
         self.token_embedding = nn.Embedding(vocab_size, hidden_dim)
-        if pos_embedding is True:
+        if abs_pos_embed is True:
             self.pos_embedding = nn.Parameter(torch.empty(1, self.context_length, hidden_dim))
         else:
             self.pos_embedding = None
+
+        if rope is False:
+            self.rope = None
+        else:
+            self.rope = RoPE1d(hidden_dim // num_heads, temperature=rope_temperature, seq_len=self.context_length)
 
         self.image_projection = nn.Linear(kv_dim, hidden_dim, bias=image_projection_bias)
 
@@ -78,11 +103,14 @@ class VisualCausalTextDecoder(VisualCausalTextDecoderBaseNet):
             dpr,
             pre_norm=pre_norm,
             qkv_bias=qkv_bias,
+            attn_proj_bias=attn_proj_bias,
             qk_norm=qk_norm,
-            activation_layer=get_activation_module(act_layer_type),
+            activation_layer=act_layer,
             layer_scale_init_value=layer_scale_init_value,
             norm_layer=norm_layer,
             norm_layer_eps=norm_layer_eps,
+            mlp_layer=mlp_layer,
+            mlp_bias=mlp_bias,
         )
         if self.prefix_attention is False:
             self.decoder.set_causal_attention()
@@ -90,7 +118,7 @@ class VisualCausalTextDecoder(VisualCausalTextDecoderBaseNet):
         self.norm = norm_layer(hidden_dim, eps=norm_layer_eps)
         self.lm_head = nn.Linear(hidden_dim, vocab_size, bias=lm_head_bias)
 
-        # Weights initialization
+        # Weight initialization
         nn.init.normal_(self.token_embedding.weight, std=0.02)
         if self.pos_embedding is not None:
             nn.init.normal_(self.pos_embedding, std=0.01)
@@ -105,8 +133,13 @@ class VisualCausalTextDecoder(VisualCausalTextDecoderBaseNet):
         for block in self.decoder.block:
             nn.init.normal_(block.attn.qkv.weight, std=attn_std)
             nn.init.normal_(block.attn.proj.weight, std=proj_std)
-            nn.init.normal_(block.mlp[0].weight, std=fc_std)
-            nn.init.normal_(block.mlp[3].weight, std=proj_std)
+            if isinstance(block.mlp, SwiGLU_FFN):
+                nn.init.normal_(block.mlp.fc1_g.weight, std=fc_std)
+                nn.init.normal_(block.mlp.fc1_x.weight, std=fc_std)
+                nn.init.normal_(block.mlp.fc2.weight, std=proj_std)
+            else:
+                nn.init.normal_(block.mlp[0].weight, std=fc_std)
+                nn.init.normal_(block.mlp[3].weight, std=proj_std)
 
         nn.init.normal_(self.lm_head.weight, std=self.hidden_dim**-0.5)
         if self.lm_head.bias is not None:
@@ -164,7 +197,19 @@ class VisualCausalTextDecoder(VisualCausalTextDecoderBaseNet):
             key_mask = torch.concat([image_valid_mask, text_valid_mask], dim=1)[:, None, None, :]
             attn_mask = key_mask if attn_mask is None else attn_mask & key_mask
 
-        features = self.decoder(combined_embeddings, attn_mask=attn_mask)
+        # Prepended image tokens are left unrotated, text positions start at 0
+        if self.rope is not None:
+            rope = torch.concat(
+                [
+                    self.rope.get_pos_embed(1).expand(image_embeddings.size(1), -1),
+                    self.rope.get_pos_embed(text_embeddings.size(1)),
+                ],
+                dim=0,
+            )
+        else:
+            rope = None
+
+        features = self.decoder(combined_embeddings, attn_mask=attn_mask, rope=rope)
         features = features[:, image_embeddings.size(1) :]
         features = self.norm(features)
 
@@ -179,7 +224,13 @@ class VisualCausalTextDecoder(VisualCausalTextDecoderBaseNet):
 
         super().adjust_context_length(new_context_length)
         if self.pos_embedding is not None:
-            self.pos_embedding = nn.Parameter(adjust_position_embedding(self.pos_embedding, new_context_length))
+            with torch.no_grad():
+                pos_embedding = adjust_position_embedding(self.pos_embedding, new_context_length)
+
+            self.pos_embedding = nn.Parameter(pos_embedding, requires_grad=self.pos_embedding.requires_grad)
+
+        if self.rope is not None:
+            self.rope.set_seq_len(new_context_length)
 
 
 registry.register_model_config("visual_causal_text_decoder", VisualCausalTextDecoder, config={})
@@ -222,4 +273,73 @@ registry.register_model_config(
     "visual_causal_text_decoder_gigantic",
     VisualCausalTextDecoder,
     config={"hidden_dim": 1664, "num_layers": 48, "mlp_dim": 8192, "num_heads": 16},
+)
+registry.register_model_config(
+    "visual_causal_text_decoder_rope",
+    VisualCausalTextDecoder,
+    config={
+        "mlp_dim": 2048,
+        "abs_pos_embed": False,
+        "rope": True,
+        "norm_layer_type": "RMSNorm",
+        "mlp_layer_type": "SwiGLU_FFN",
+        "qkv_bias": False,
+        "attn_proj_bias": False,
+        "mlp_bias": False,
+        "qk_norm": True,
+    },
+)
+registry.register_model_config(
+    "visual_causal_text_decoder_rope_s",
+    VisualCausalTextDecoder,
+    config={
+        "hidden_dim": 384,
+        "num_layers": 12,
+        "mlp_dim": 1024,
+        "num_heads": 6,
+        "abs_pos_embed": False,
+        "rope": True,
+        "norm_layer_type": "RMSNorm",
+        "mlp_layer_type": "SwiGLU_FFN",
+        "qkv_bias": False,
+        "attn_proj_bias": False,
+        "mlp_bias": False,
+        "qk_norm": True,
+    },
+)
+registry.register_model_config(
+    "visual_causal_text_decoder_rope_b",  # Matches the default
+    VisualCausalTextDecoder,
+    config={
+        "hidden_dim": 768,
+        "num_layers": 12,
+        "mlp_dim": 2048,
+        "num_heads": 12,
+        "abs_pos_embed": False,
+        "rope": True,
+        "norm_layer_type": "RMSNorm",
+        "mlp_layer_type": "SwiGLU_FFN",
+        "qkv_bias": False,
+        "attn_proj_bias": False,
+        "mlp_bias": False,
+        "qk_norm": True,
+    },
+)
+registry.register_model_config(
+    "visual_causal_text_decoder_rope_l",
+    VisualCausalTextDecoder,
+    config={
+        "hidden_dim": 1024,
+        "num_layers": 24,
+        "mlp_dim": 2816,
+        "num_heads": 16,
+        "abs_pos_embed": False,
+        "rope": True,
+        "norm_layer_type": "RMSNorm",
+        "mlp_layer_type": "SwiGLU_FFN",
+        "qkv_bias": False,
+        "attn_proj_bias": False,
+        "mlp_bias": False,
+        "qk_norm": True,
+    },
 )

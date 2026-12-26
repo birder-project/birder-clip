@@ -52,10 +52,9 @@ class OpenVision_v2(BaseNet, CaptionGeneratorMixin):
         image_encoder.strip_for_forward_features()
 
         decoder_model_config = {
-            "pos_embedding": False,
+            "abs_pos_embed": False,
             "kv_dim": image_encoder.feature_dim,
             "norm_layer_eps": 1e-6,
-            "act_layer_type": "gelu_tanh",
             "prefix_attention": True,
             "shift_input_tokens": True,
             **decoder_config.get("config", {}),
@@ -292,19 +291,50 @@ registry.register_model_config(
         "tokenizer": "openvision_v2",
     },
 )
+
+# OpenVision 2 - UCSC-VLAA/openvision2-vit-large-patch14-336-vision-only
 registry.register_model_config(
     "openvision_v2_vit_l14",
     OpenVision_v2,
     config={
         "image": {
             "network": "vit_reg1_l14_nap_avg",
-            "config": {"head_bias": False},
+            "config": {
+                "head_bias": False,
+            },
             "size": (336, 336),
         },
         "decoder": {
             "network": "visual_causal_text_decoder",
+            "config": {
+                "act_layer_type": "gelu_tanh",
+            },
             "context_length": 128,
         },
         "tokenizer": "openvision_v2",
+    },
+)
+
+
+# Weights
+####################
+
+registry.register_weights(  # OpenVision 2 - https://arxiv.org/abs/2509.01644
+    "openvision_v2_vit_l14",
+    {
+        "url": "https://huggingface.co/birder-project/openvision_v2_vit_l14/resolve/main",
+        "description": (
+            "ViT L/14 image captioning model pretrained by UCSC-VLAA using OpenVision 2. "
+            "Converted to the Birder CLIP format without additional training"
+        ),
+        "resolution": (336, 336),
+        "context_length": 128,
+        "formats": {
+            "pt": {
+                "file_size": 1672.9,
+                "sha256": "dc4b568ca4022af791e8c9d3169d3a5967bdb07a67f08f4cf65247a686cdd611",
+            },
+        },
+        "net": {"network": "openvision_v2_vit_l14"},
     },
 )
